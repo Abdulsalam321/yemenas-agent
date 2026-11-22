@@ -1,0 +1,121 @@
+/* ============================================================================
+ * YAMNA Official Visual Identity — Centralized Design System Tokens
+ * Brand Burgundy Palette, Typography, Spacing, Radii, Elevation, Motion,
+ * Z-Index, Responsive Shell Dimensions & Dark Theme Support.
+ * ============================================================================ */
+
+:root {
+  /* 1. Official YAMNA Brand Burgundy Identity */
+  --yamna-primary: #B20D3A;          /* Brand Burgundy — Primary CTAs & Active Nav */
+  --yamna-primary-dark: #900A2E;     /* Deep Burgundy — Hover & Deep Emphasis */
+  --yamna-primary-active: #A90F36;   /* Active Burgundy — Pressed & Focus */
+  --yamna-primary-light: #F9E9EE;    /* Soft Burgundy — Active Row Fill & Soft Pills */
+  --yamna-primary-subtle: #FFF5F7;   /* Subtle Burgundy Background — Unread / Highlight */
+
+  /* 2. Neutral Surfaces & Typography Ink */
+  --yamna-surface: #FFFFFF;          /* Pure White — Cards, Topbar, Sidebar, Modals */
+  --yamna-bg: #F8F8F9;               /* Secondary Background — Calm Canvas */
+  --yamna-surface-subtle: #F3F3F5;   /* Subtle Inputs, Search Pill & Table Headers */
+  --yamna-surface-hover: #ECECEF;    /* Clean Interactive Hover Fill */
+  --yamna-text-primary: #252525;     /* Primary Ink */
+  --yamna-text-secondary: #777777;   /* Secondary Ink */
+  --yamna-text-muted: #A0A0A0;       /* Muted Captions & Timestamps */
+  --yamna-border: #EEEEF0;           /* Subtle Hairline Border */
+  --yamna-border-subtle: #F2F2F4;    /* Internal Card Dividers */
+
+  /* 3. Semantic Status Colors */
+  --yamna-success: #269B62;          /* Success, Online Dots & Verified */
+  --yamna-success-soft: #E8F6EF;
+  --yamna-accent-gold: #E5A83B;      /* Warning & Governance Accent */
+  --yamna-accent-gold-soft: #FDF5E2;
+  --yamna-danger: #D62839;           /* Error & Destructive Actions */
+  --yamna-danger-dark: #900A2E;
+  --yamna-danger-soft: #FCE8EB;
+
+  /* 4. Elevation & Focus Rings */
+  --yamna-shadow-xs: 0 1px 2px rgba(37, 37, 37, 0.04);
+  --yamna-shadow-sm: 0 1px 4px rgba(37, 37, 37, 0.055), 0 1px 2px rgba(37, 37, 37, 0.03);
+  --yamna-shadow-md: 0 6px 18px rgba(37, 37, 37, 0.09), 0 2px 6px rgba(37, 37, 37, 0.04);
+  --yamna-shadow-lg: 0 14px 32px rgba(37, 37, 37, 0.14), 0 4px 12px rgba(37, 37, 37, 0.06);
+  --yamna-focus-ring: 0 0 0 3px rgba(178, 13, 58, 0.2);
+
+  /* 5. Radii Scale */
+  --yamna-radius-xs: 6px;
+  --yamna-radius-sm: 8px;
+  --yamna-radius-md: 12px;
+  --yamna-radius-lg: 16px;
+  --yamna-radius-pill: 9999px;
+
+  /* 6. Spacing Scale */
+  --yamna-space-1: 0.25rem;
+  --yamna-space-2: 0.5rem;
+  --yamna-space-3: 0.75rem;
+  --yamna-space-4: 1rem;
+  --yamna-space-5: 1.25rem;
+  --yamna-space-6: 1.5rem;
+
+  /* 7. Motion Tokens */
+  --yamna-ease: cubic-bezier(0.2, 0, 0, 1);
+  --yamna-dur-fast: 150ms;
+  --yamna-dur-normal: 220ms;
+
+  /* 8. Z-Index Layers */
+  --yamna-z-topbar: 40;
+  --yamna-z-mobile-nav: 45;
+  --yamna-z-backdrop: 55;
+  --yamna-z-popover: 60;
+  --yamna-z-drawer: 70;
+  --yamna-z-modal: 80;
+  --yamna-z-lightbox: 95;
+  --yamna-z-toast: 100;
+
+  /* 9. Unified Responsive Layout Dimensions */
+  --yamna-topbar-h: 56px;
+  --yamna-mobile-nav-h: 58px;
+  --yamna-sidebar-expanded: 248px;
+  --yamna-sidebar-compact: 74px;
+  --yamna-endrail-w: 292px;
+  --yamna-safe-bottom: env(safe-area-inset-bottom, 0px);
+  --yamna-touch-min: 44px;
+  --yamna-max-w: 1440px;
+
+  /* 10. Arabic-First Typography Stack */
+  --yamna-font: 'IBM Plex Sans Arabic', 'Segoe UI', Tahoma, 'Noto Sans Arabic', system-ui, -apple-system, sans-serif;
+  --yamna-font-mono: ui-monospace, SFMono-Regular, Consolas, 'Liberation Mono', monospace;
+}
+
+@media (min-width: 768px) {
+  :root {
+    --yamna-topbar-h: 64px;
+  }
+}
+
+@media (min-width: 1920px) {
+  :root {
+    --yamna-max-w: 1520px;
+  }
+}
+
+/* ============================================================================
+ * Dark Mode Semantic Tokens ([data-theme="dark"])
+ * ============================================================================ */
+[data-theme='dark'] {
+  --yamna-bg: #121316;
+  --yamna-surface: #1B1D22;
+  --yamna-surface-subtle: #24272E;
+  --yamna-surface-hover: #2E323B;
+  --yamna-text-primary: #F2F3F5;
+  --yamna-text-secondary: #A4A9B3;
+  --yamna-text-muted: #787D87;
+  --yamna-border: #2C3039;
+  --yamna-border-subtle: #242730;
+  --yamna-primary-light: rgba(178, 13, 58, 0.24);
+  --yamna-primary-subtle: rgba(178, 13, 58, 0.14);
+  --yamna-success-soft: rgba(38, 155, 98, 0.2);
+  --yamna-accent-gold-soft: rgba(229, 168, 59, 0.18);
+  --yamna-danger-soft: rgba(214, 40, 57, 0.22);
+  --yamna-shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.35);
+  --yamna-shadow-sm: 0 2px 6px rgba(0, 0, 0, 0.42);
+  --yamna-shadow-md: 0 8px 24px rgba(0, 0, 0, 0.55);
+  --yamna-shadow-lg: 0 14px 36px rgba(0, 0, 0, 0.65);
+}

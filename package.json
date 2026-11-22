@@ -1,0 +1,24 @@
+{
+  "name": "yamna-platform",
+  "version": "1.0.0",
+  "private": true,
+  "description": "YAMNA — Independent Yemeni Social Networking Platform (Modular Monolith Monorepo)",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "dev:api": "npm --workspace=@yamna/shared run build && npm --workspace=@yamna/api run dev",
+    "dev:web": "npm --workspace=@yamna/web run dev",
+    "build:shared": "npm --workspace=@yamna/shared run build",
+    "build:api": "npm --workspace=@yamna/shared run build && npm --workspace=@yamna/api run build",
+    "build:web": "npm --workspace=@yamna/web run build",
+    "test:api": "npm --workspace=@yamna/shared run build && npm --workspace=@yamna/api run test",
+    "test:perf": "npm --workspace=@yamna/api run test:perf",
+    "test:perf:r2": "npm --workspace=@yamna/api run test:perf:r2",
+    "test:perf:r3": "npm --workspace=@yamna/api run test:perf:r3",
+    "test:perf:r4": "npm --workspace=@yamna/api run test:perf:r4",
+    "test:perf:realtime": "npm --workspace=@yamna/shared run build && npm --workspace=@yamna/api run test:perf:realtime",
+    "typecheck": "npm --workspace=@yamna/shared run build && npm --workspace=@yamna/api run typecheck && npm --workspace=@yamna/web run typecheck"
+  }
+}
