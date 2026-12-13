@@ -183,6 +183,7 @@ async function runP4RecoveryTests() {
       queryClient: qc,
       sessionManager: session,
       coalesceMs: 0,
+      getActiveThreadPeerId: () => '99',
       fetcher: async <T>(path: string): Promise<ApiEnvelopeSuccess<T>> => {
         fetchedPaths.push(path);
         if (path.startsWith('/notifications?sinceId=10')) {
@@ -278,6 +279,7 @@ async function runP4RecoveryTests() {
       queryClient: qc,
       sessionManager: session,
       coalesceMs: 0,
+      getActiveThreadPeerId: () => '77',
       fetcher: async (path: string) => {
         if (path.startsWith('/messages/77')) {
           throw new YamnaApiError(404, { code: 'USER_NOT_FOUND', message: 'Not found', messageAr: 'غير موجود' });
@@ -504,6 +506,7 @@ async function runP4RecoveryTests() {
       queryClient: qc,
       sessionManager: session,
       coalesceMs: 0,
+      getActiveThreadPeerId: () => '55',
       fetcher: async <T>(path: string): Promise<ApiEnvelopeSuccess<T>> => {
         if (path.startsWith('/messages/55')) {
           return envelope([
@@ -523,7 +526,106 @@ async function runP4RecoveryTests() {
     console.log('  PASS  6. Overlap between live WebSocket events and sinceId recovery produces zero duplicate messages');
   }
 
-  console.log('\nAll 6 Frontend Phase P4 Recovery & Reliability Tests Passed Cleanly!');
+  // ---------------------------------------------------------------------------
+  // 7. Browser Internet Offline / Online & Pagehide Presence Lifecycle
+  // ---------------------------------------------------------------------------
+  {
+    const fakeWin = new FakeEventTarget();
+    const fakeDoc = new FakeEventTarget();
+    const sockets: MockSocket[] = [];
+    const session = createFakeSession('42');
+
+    const manager = createRealtimeClientManager({
+      sessionManager: session,
+      heartbeatIntervalMs: 0,
+      windowTarget: fakeWin,
+      documentTarget: fakeDoc,
+      createSocket: (url, opts) => {
+        const s = new MockSocket(url, opts);
+        sockets.push(s);
+        return s;
+      },
+    });
+
+    const release = manager.retain();
+    const sock = sockets[0];
+    assert.ok(sock);
+    sock.connect();
+    assert.equal(manager.getStatus(), 'connected');
+
+    // Device loses internet -> immediately disconnects and reports 'disconnected' (NOT stuck in 'connecting')
+    fakeWin.dispatch('offline');
+    assert.equal(sock.connected, false);
+    assert.equal(manager.getStatus(), 'disconnected');
+
+    // Device regains internet -> reconnects socket cleanly and reports 'connected'
+    fakeWin.dispatch('online');
+    assert.equal(sock.connected, true);
+    assert.equal(manager.getStatus(), 'connected');
+
+    // Closing app/tab (pagehide) -> immediately disconnects socket so server knows user left
+    fakeWin.dispatch('pagehide');
+    assert.equal(sock.connected, false);
+
+    release();
+    manager.disposeImmediately();
+    console.log('  PASS  7. Browser offline/online and pagehide events accurately control live online presence status');
+  }
+
+  // ---------------------------------------------------------------------------
+  // 8. Phase 2C Active-Only DM Catch-Up Isolation (NEVER recovers background threads or mutates read!)
+  // ---------------------------------------------------------------------------
+  {
+    const qc = createYamnaQueryClient();
+    const session = createFakeSession('42');
+
+    // Two cached DM threads: '99' (actively open) and '55' (background/closed in cache)
+    qc.setQueryData(queryKeys.messages.thread('99'), [
+      { id: '100', senderUserId: '99', recipientUserId: '42', bodyText: 'Active thread msg', readAt: null, createdAt: '' },
+    ]);
+    qc.setQueryData(queryKeys.messages.thread('55'), [
+      { id: '200', senderUserId: '55', recipientUserId: '42', bodyText: 'Background thread msg', readAt: null, createdAt: '' },
+    ]);
+    qc.setQueryData(queryKeys.messages.requests(), []);
+
+    const fetchedPaths: string[] = [];
+    const coordinator = new RealtimeRecoveryCoordinator({
+      queryClient: qc,
+      sessionManager: session,
+      coalesceMs: 0,
+      fetcher: async <T>(path: string): Promise<ApiEnvelopeSuccess<T>> => {
+        fetchedPaths.push(path);
+        if (path === '/messages/99?sinceId=100') {
+          return envelope([
+            { id: '101', senderUserId: '99', recipientUserId: '42', bodyText: 'Recovered unread msg', readAt: null, createdAt: '' },
+          ] as unknown as T);
+        }
+        return envelope([] as unknown as T);
+      },
+    });
+
+    // 8A. When NO conversation is open (activeThreadPeerId === null), ZERO /messages/* fetches occur & ['messages','list'] invalidates!
+    qc.setQueryData(queryKeys.messages.search('requests', false, ''), { data: [], meta: {} });
+    await coordinator.trigger('reconnect');
+    assert.equal(fetchedPaths.some((p) => p.startsWith('/messages/')), false);
+    assert.equal(qc.getQueryState(queryKeys.messages.requests())?.isInvalidated, true);
+    assert.equal(qc.getQueryState(queryKeys.messages.search('requests', false, ''))?.isInvalidated, true);
+
+    // 8B. When thread '99' is open, ONLY /messages/99?sinceId=100 is fetched — NEVER /messages/55, and readAt stays null!
+    coordinator.setActiveThreadPeerId('99');
+    const summary = await coordinator.trigger('visibility');
+    assert.equal(summary.messagesAdded, 1);
+    assert.ok(fetchedPaths.includes('/messages/99?sinceId=100'));
+    assert.equal(fetchedPaths.some((p) => p.startsWith('/messages/55')), false);
+    const activeThread = qc.getQueryData<any[]>(queryKeys.messages.thread('99'))!;
+    assert.equal(activeThread.length, 2);
+    assert.equal(activeThread[1].readAt, null);
+
+    qc.clear();
+    console.log('  PASS  8. Phase 2C active-only DM recovery ignores background threads, refreshes requests, and stays read-only');
+  }
+
+  console.log('\nAll 8 Frontend Phase P4 & Phase 2C Recovery & Reliability Tests Passed Cleanly!');
 }
 
 runP4RecoveryTests().catch((err) => {

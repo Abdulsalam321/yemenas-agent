@@ -85,16 +85,39 @@ export function mergeDirectMessagesForward(
   existing: RealtimeDirectMessagePayload[],
   incoming: RealtimeDirectMessagePayload[],
 ): { next: RealtimeDirectMessagePayload[]; addedCount: number } {
+  const rank = (s?: string | null): number =>
+    s === 'read' ? 2 : s === 'delivered' ? 1 : 0;
   const map = new Map<string, RealtimeDirectMessagePayload>();
   for (const m of existing) {
     map.set(m.id, m);
   }
   let addedCount = 0;
   for (const m of incoming) {
-    if (!map.has(m.id)) {
+    const prev = map.get(m.id);
+    if (!prev) {
       addedCount += 1;
+      map.set(m.id, m);
+    } else {
+      const mergedReadAt = m.readAt ?? prev.readAt ?? null;
+      const mergedDeliveredAt = m.deliveredAt ?? prev.deliveredAt ?? null;
+      const bestRank = Math.max(
+        rank(prev.deliveryStatus),
+        rank(m.deliveryStatus),
+        mergedReadAt ? 2 : mergedDeliveredAt ? 1 : 0,
+      );
+      const merged: Record<string, unknown> = {
+        ...prev,
+        ...m,
+        readAt: mergedReadAt,
+        deliveredAt: mergedDeliveredAt,
+        deliveryStatus: bestRank >= 2 ? 'read' : bestRank === 1 ? 'delivered' : 'sent',
+      };
+      if (NUMERIC_ID.test(m.id)) {
+        delete merged.localStatus;
+        delete merged.localError;
+      }
+      map.set(m.id, merged as unknown as RealtimeDirectMessagePayload);
     }
-    map.set(m.id, m);
   }
   const sortedAsc = Array.from(map.values()).sort((a, b) => compareNumericId(a.id, b.id));
   return { next: sortedAsc, addedCount };
@@ -244,16 +267,19 @@ export interface RealtimeRecoveryCoordinatorOptions {
   sessionManager?: AuthSessionManager;
   fetcher?: RecoveryApiFetcher;
   coalesceMs?: number;
+  /** Phase 2C: Returns the peerUserId of the single actively open conversation (or null if none is open). */
+  getActiveThreadPeerId?: () => string | null;
 }
 
 /**
- * Coalesced, `sinceId`-powered forward recovery coordinator (Phase P4).
+ * Coalesced, `sinceId`-powered forward recovery coordinator (Phase P4 + Phase 2C).
  *
  * Guarantees:
  *  - Coalesces simultaneous reconnect + visibility + network_online triggers into ONE run.
- *  - Recovers notifications, active DM threads, open post comments, and active group posts
- *    via backward-compatible `sinceId` forward endpoints with strict deduplication.
- *  - Reconciles authoritative `unreadCount` from server metadata.
+ *  - Phase 2C Active-Only DM Catch-Up: recovers `?sinceId=` strictly for the SINGLE actively open
+ *    conversation (`activeThreadPeerId`) and NEVER loops over background cached threads!
+ *  - Recovery is 100% read-only (never calls `POST /read` or mutates read watermarks).
+ *  - Reconciles authoritative `unreadCount` from server metadata and invalidates inbox + requests.
  *  - Purges unauthorized caches immediately if access was revoked while offline (403/404).
  *  - Guards against mid-recovery logout or account switch (zero cross-user leakage).
  *  - NEVER auto-refetches `queryKeys.feed.home` (preserves active reading viewport stability).
@@ -263,7 +289,9 @@ export class RealtimeRecoveryCoordinator {
   private readonly sessionManager: AuthSessionManager;
   private readonly fetcher: RecoveryApiFetcher;
   private readonly coalesceMs: number;
+  private readonly externalActiveThreadGetter?: () => string | null;
 
+  private activeThreadPeerId: string | null = null;
   private lastCompletedAtMs = 0;
   private inFlight: Promise<RecoveryRunSummary> | null = null;
 
@@ -274,6 +302,18 @@ export class RealtimeRecoveryCoordinator {
       options.fetcher ??
       (<T>(path: string, opts: { token: string }) => apiRequest<T>(path, { token: opts.token }));
     this.coalesceMs = options.coalesceMs ?? 750;
+    this.externalActiveThreadGetter = options.getActiveThreadPeerId;
+  }
+
+  public setActiveThreadPeerId(peerId: string | null): void {
+    this.activeThreadPeerId = peerId && NUMERIC_ID.test(peerId) ? peerId : null;
+  }
+
+  public getActiveThreadPeerId(): string | null {
+    const resolved = this.externalActiveThreadGetter
+      ? this.externalActiveThreadGetter()
+      : this.activeThreadPeerId;
+    return resolved && NUMERIC_ID.test(resolved) ? resolved : null;
   }
 
   public trigger(reason: RealtimeRecoveryReason): Promise<RecoveryRunSummary> {
@@ -365,42 +405,44 @@ export class RealtimeRecoveryCoordinator {
       void this.queryClient.invalidateQueries({ queryKey: queryKeys.notifications.all });
     }
 
-    // 2. Active DM thread(s) forward catch-up (?sinceId=<maxMsgId>) + conversation list refresh
-    const threadEntries = this.queryClient.getQueriesData<RealtimeDirectMessagePayload[]>({
-      queryKey: ['messages', 'thread'],
-    });
-    for (const [key, cachedThread] of threadEntries) {
-      const peerId = typeof key[2] === 'string' ? key[2] : '';
-      if (!NUMERIC_ID.test(peerId) || !Array.isArray(cachedThread)) continue;
-      const maxMsgId = maxNumericId(cachedThread.map((m) => m.id));
-      if (!maxMsgId) continue;
+    // 2. Phase 2C Active-Only DM Thread forward catch-up (?sinceId=<maxMsgId>) + inbox/requests refresh
+    //    NEVER iterates over background cached threads; strictly read-only (zero read watermark mutation!)
+    const activePeerId = this.getActiveThreadPeerId();
+    if (activePeerId) {
+      const threadKey = queryKeys.messages.thread(activePeerId);
+      const cachedThread = this.queryClient.getQueryData<RealtimeDirectMessagePayload[]>(threadKey);
+      const maxMsgId = Array.isArray(cachedThread)
+        ? maxNumericId(cachedThread.map((m) => m.id))
+        : null;
 
-      try {
-        const res = await this.fetcher<RealtimeDirectMessagePayload[]>(
-          `/messages/${encodeURIComponent(peerId)}?sinceId=${encodeURIComponent(maxMsgId)}`,
-          { token },
-        );
-        if (!this.isSessionStillMatching(expectedSubject)) return summary;
-        const latest =
-          this.queryClient.getQueryData<RealtimeDirectMessagePayload[]>(
-            queryKeys.messages.thread(peerId),
-          ) ?? cachedThread;
-        const merged = mergeDirectMessagesForward(latest, res.data);
-        this.queryClient.setQueryData<RealtimeDirectMessagePayload[]>(
-          queryKeys.messages.thread(peerId),
-          merged.next,
-        );
-        summary.messagesAdded += merged.addedCount;
-      } catch (err) {
-        if (!this.isSessionStillMatching(expectedSubject)) return summary;
-        if (isUnauthorizedOrMissingError(err)) {
-          this.queryClient.removeQueries({ queryKey: queryKeys.messages.thread(peerId) });
-          summary.purgedUnauthorizedCount += 1;
+      if (maxMsgId) {
+        try {
+          const res = await this.fetcher<RealtimeDirectMessagePayload[]>(
+            `/messages/${encodeURIComponent(activePeerId)}?sinceId=${encodeURIComponent(maxMsgId)}`,
+            { token },
+          );
+          if (!this.isSessionStillMatching(expectedSubject)) return summary;
+          const latest =
+            this.queryClient.getQueryData<RealtimeDirectMessagePayload[]>(threadKey) ??
+            cachedThread ??
+            [];
+          const merged = mergeDirectMessagesForward(latest, res.data);
+          this.queryClient.setQueryData<RealtimeDirectMessagePayload[]>(threadKey, merged.next);
+          summary.messagesAdded += merged.addedCount;
+        } catch (err) {
+          if (!this.isSessionStillMatching(expectedSubject)) return summary;
+          if (isUnauthorizedOrMissingError(err)) {
+            this.queryClient.removeQueries({ queryKey: threadKey });
+            this.queryClient.removeQueries({ queryKey: queryKeys.messages.threadMeta(activePeerId) });
+            summary.purgedUnauthorizedCount += 1;
+          }
         }
       }
     }
     if (this.isSessionStillMatching(expectedSubject)) {
       void this.queryClient.invalidateQueries({ queryKey: queryKeys.messages.conversations() });
+      void this.queryClient.invalidateQueries({ queryKey: queryKeys.messages.requests() });
+      void this.queryClient.invalidateQueries({ queryKey: ['messages', 'list'] });
     }
 
     // 3. Open Post Comments forward catch-up (?sinceId=<maxCommentId>)

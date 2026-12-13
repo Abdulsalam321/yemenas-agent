@@ -39,6 +39,19 @@ export interface ApiEnvelopeSuccess<T> {
     cursor?: string | null;
     hasMore?: boolean;
     unreadCount?: number;
+    pendingRequestsCount?: number;
+    conversationId?: string | null;
+    viewerRequestStatus?: 'accepted' | 'pending_request' | 'declined';
+    peerRequestState?: 'accepted' | 'pending';
+    canSend?: boolean;
+    sendBlockedReason?: string | null;
+    peerCanReceiveTyping?: boolean;
+    pendingMessagesCount?: number;
+    pendingMessagesLimit?: number;
+    hasMoreOlder?: boolean;
+    beforeCursor?: string | null;
+    hasMoreNewer?: boolean;
+    lastReadMessageIdByPeer?: string | null;
   };
 }
 

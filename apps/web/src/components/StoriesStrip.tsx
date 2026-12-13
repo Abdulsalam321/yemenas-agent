@@ -251,11 +251,11 @@ export function StoriesStrip({ lang, token, openCreatorSignal = 0, onFeedback }:
               </span>
 
               {!story.mediaAssetId && story.caption && (
-                <span className="hm-story-mini-caption">{story.caption}</span>
+                <span className="hm-story-mini-caption" dir="auto">{story.caption}</span>
               )}
 
               <div className="hm-story-footer">
-                <span className="hm-story-author">{story.author.fullName}</span>
+                <span className="hm-story-author" dir="auto">{story.author.fullName}</span>
                 <span className="hm-story-age">{shortStoryAge(story.createdAt, ar)}</span>
               </div>
             </button>

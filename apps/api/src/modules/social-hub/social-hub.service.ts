@@ -1,27 +1,48 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { REALTIME_EVENT_TYPES } from '@yamna/shared';
 import { DatabaseService } from '../../kernel/database.service';
 import { Errors } from '../../kernel/errors';
 import { AuthContext } from '../../kernel/request-context';
 import { AuthorizationService } from '../authorization/authorization.service';
 import { RebacService, VISIBLE_STATUSES_SQL } from '../authorization/rebac.service';
 import { ContentService, PostDto } from '../content/content.service';
-import { NotificationsService } from '../notifications/notifications.service';
-import { NOTIFICATION_TYPES } from '../notifications/notification-types';
-import { DomainEventBus } from '../realtime/domain-event-bus.service';
+import { MessagesService } from '../messaging/messages.service';
+
+export type StoryAudience = 'public' | 'friends' | 'close_friends';
+export type StoryFontStyle = 'clean' | 'bold' | 'serif' | 'mono';
+export type StoryReactionType = 'like' | 'love' | 'haha' | 'wow' | 'sad' | 'fire';
 
 export interface StoryItemDto {
   id: string;
   author: { id: string; username: string; fullName: string; avatarMediaId: string | null };
   caption: string | null;
   bgGradient: string;
+  fontStyle: StoryFontStyle;
+  stickerText: string | null;
+  audience: StoryAudience;
+  allowReplies: boolean;
   mediaAssetId: string | null;
   mediaType: 'image' | 'video' | null;
   viewsCount: number;
+  reactionsCount: number;
+  viewerReaction: StoryReactionType | null;
   viewerHasSeen: boolean;
   canDelete: boolean;
+  isExpired: boolean;
   expiresAt: string;
   createdAt: string;
+}
+
+export interface StoryViewerItemDto {
+  user: { id: string; username: string; fullName: string; avatarMediaId: string | null };
+  viewedAt: string;
+  reactionType: StoryReactionType | null;
+}
+
+export interface StoryViewersResponseDto {
+  storyId: string;
+  viewsCount: number;
+  reactionsCount: number;
+  viewers: StoryViewerItemDto[];
 }
 
 export interface EventItemDto {
@@ -38,23 +59,6 @@ export interface EventItemDto {
   createdAt: string;
 }
 
-export interface ConversationSummaryDto {
-  peer: { id: string; username: string; fullName: string; avatarMediaId: string | null };
-  lastMessage: string;
-  lastMessageAt: string;
-  lastMessageBySelf: boolean;
-  unreadCount: number;
-}
-
-export interface DirectMessageDto {
-  id: string;
-  senderUserId: string;
-  recipientUserId: string;
-  bodyText: string;
-  readAt: string | null;
-  createdAt: string;
-}
-
 @Injectable()
 export class SocialHubService {
   constructor(
@@ -62,17 +66,91 @@ export class SocialHubService {
     @Inject(AuthorizationService) private readonly authz: AuthorizationService,
     @Inject(RebacService) private readonly rebac: RebacService,
     @Inject(ContentService) private readonly content: ContentService,
-    @Inject(NotificationsService) private readonly notifications: NotificationsService,
-    @Inject(DomainEventBus) private readonly eventBus: DomainEventBus,
+    @Inject(MessagesService) private readonly messages: MessagesService,
   ) { }
 
   // ===========================================================================
-  // 1. 24-HOUR STORIES
+  // 1. FACEBOOK-GRADE 24-HOUR STORIES (Audience, Reactions, Viewers, Replies, Archive)
   // ===========================================================================
+
+  private storyVisibilitySql(storyAlias: string, viewerParam: string): string {
+    return `(
+      ${storyAlias}.author_user_id = ${viewerParam}
+      OR ${storyAlias}.audience = 'public'
+      OR (
+        ${storyAlias}.audience IN ('friends', 'close_friends')
+        AND EXISTS (
+          SELECT 1 FROM friendships sf
+          WHERE sf.user_one_id = LEAST(${viewerParam}, ${storyAlias}.author_user_id)
+            AND sf.user_two_id = GREATEST(${viewerParam}, ${storyAlias}.author_user_id)
+        )
+      )
+    )`;
+  }
+
+  private mapStoryRow(
+    r: {
+      id: string | number;
+      author_user_id: string | number;
+      username: string;
+      full_name: string;
+      avatar_media_id: string | number | null;
+      caption: string | null;
+      bg_gradient: string;
+      font_style: StoryFontStyle;
+      sticker_text: string | null;
+      audience: StoryAudience;
+      allow_replies: boolean;
+      media_asset_id: string | number | null;
+      media_type: 'image' | 'video' | null;
+      views_count: number;
+      reactions_count: number;
+      viewer_reaction: StoryReactionType | null;
+      viewer_seen: boolean;
+      expires_at: string | Date;
+      created_at: string | Date;
+    },
+    viewerUserId: string,
+  ): StoryItemDto {
+    const expiresDate = new Date(r.expires_at);
+    return {
+      id: String(r.id),
+      author: {
+        id: String(r.author_user_id),
+        username: r.username,
+        fullName: r.full_name,
+        avatarMediaId: r.avatar_media_id !== null ? String(r.avatar_media_id) : null,
+      },
+      caption: r.caption,
+      bgGradient: r.bg_gradient,
+      fontStyle: r.font_style ?? 'clean',
+      stickerText: r.sticker_text ?? null,
+      audience: r.audience ?? 'public',
+      allowReplies: r.allow_replies !== false,
+      mediaAssetId: r.media_asset_id !== null ? String(r.media_asset_id) : null,
+      mediaType: r.media_type,
+      viewsCount: Number(r.views_count ?? 0),
+      reactionsCount: Number(r.reactions_count ?? 0),
+      viewerReaction: r.viewer_reaction ?? null,
+      viewerHasSeen: Boolean(r.viewer_seen),
+      canDelete: String(r.author_user_id) === viewerUserId,
+      isExpired: expiresDate.getTime() <= Date.now(),
+      expiresAt: expiresDate.toISOString(),
+      createdAt: new Date(r.created_at).toISOString(),
+    };
+  }
 
   async createStory(
     auth: AuthContext,
-    input: { caption?: string; mediaAssetId?: string; bgGradient: string },
+    input: {
+      caption?: string;
+      mediaAssetId?: string;
+      bgGradient: string;
+      audience?: StoryAudience;
+      fontStyle?: StoryFontStyle;
+      stickerText?: string | null;
+      allowReplies?: boolean;
+    },
   ): Promise<StoryItemDto> {
     this.authz.assertAccountCanPerform(auth, 'write');
 
@@ -91,10 +169,22 @@ export class SocialHubService {
     }
 
     const ins = await this.db.query<{ id: string | number }>(
-      `INSERT INTO stories (author_user_id, media_asset_id, caption, bg_gradient)
-       VALUES ($1, $2, $3, $4)
+      `INSERT INTO stories (
+         author_user_id, media_asset_id, caption, bg_gradient,
+         audience, font_style, sticker_text, allow_replies
+       )
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
        RETURNING id`,
-      [auth.userId, input.mediaAssetId ?? null, input.caption ?? null, input.bgGradient],
+      [
+        auth.userId,
+        input.mediaAssetId ?? null,
+        input.caption ?? null,
+        input.bgGradient,
+        input.audience ?? 'public',
+        input.fontStyle ?? 'clean',
+        input.stickerText?.trim() || null,
+        input.allowReplies ?? true,
+      ],
     );
     const createdId = String(ins.rows[0].id);
     const list = await this.listActiveStories(auth);
@@ -112,46 +202,82 @@ export class SocialHubService {
       avatar_media_id: string | number | null;
       caption: string | null;
       bg_gradient: string;
+      font_style: StoryFontStyle;
+      sticker_text: string | null;
+      audience: StoryAudience;
+      allow_replies: boolean;
       media_asset_id: string | number | null;
       media_type: 'image' | 'video' | null;
       views_count: number;
+      reactions_count: number;
+      viewer_reaction: StoryReactionType | null;
       viewer_seen: boolean;
       expires_at: string | Date;
       created_at: string | Date;
     }>(
       `SELECT s.id, s.author_user_id, u.username, u.full_name, u.avatar_media_id,
-              s.caption, s.bg_gradient, s.media_asset_id, m.media_type,
-              s.views_count, s.expires_at, s.created_at,
+              s.caption, s.bg_gradient, s.font_style, s.sticker_text, s.audience, s.allow_replies,
+              s.media_asset_id, m.media_type,
+              s.views_count, s.reactions_count, s.expires_at, s.created_at,
+              sr.reaction_type AS viewer_reaction,
               EXISTS (SELECT 1 FROM story_views sv WHERE sv.story_id = s.id AND sv.viewer_user_id = $1::bigint) AS viewer_seen
        FROM stories s
        JOIN users u ON u.id = s.author_user_id
        LEFT JOIN media_assets m ON m.id = s.media_asset_id
+       LEFT JOIN story_reactions sr ON sr.story_id = s.id AND sr.user_id = $1::bigint
        WHERE s.expires_at > NOW()
          AND u.account_status IN ${VISIBLE_STATUSES_SQL}
          AND ${this.rebac.blockFilterSql('s.author_user_id', '$1::bigint')}
+         AND ${this.storyVisibilitySql('s', '$1::bigint')}
        ORDER BY (s.author_user_id = $1::bigint) DESC, s.id DESC
-       LIMIT 30`,
+       LIMIT 60`,
       [auth.userId],
     );
 
-    return res.rows.map((r) => ({
-      id: String(r.id),
-      author: {
-        id: String(r.author_user_id),
-        username: r.username,
-        fullName: r.full_name,
-        avatarMediaId: r.avatar_media_id !== null ? String(r.avatar_media_id) : null,
-      },
-      caption: r.caption,
-      bgGradient: r.bg_gradient,
-      mediaAssetId: r.media_asset_id !== null ? String(r.media_asset_id) : null,
-      mediaType: r.media_type,
-      viewsCount: r.views_count,
-      viewerHasSeen: Boolean(r.viewer_seen),
-      canDelete: String(r.author_user_id) === auth.userId,
-      expiresAt: new Date(r.expires_at).toISOString(),
-      createdAt: new Date(r.created_at).toISOString(),
-    }));
+    return res.rows.map((r) => this.mapStoryRow(r, auth.userId));
+  }
+
+  async listArchivedStories(auth: AuthContext): Promise<StoryItemDto[]> {
+    this.authz.assertAccountCanPerform(auth, 'read');
+
+    const res = await this.db.query<{
+      id: string | number;
+      author_user_id: string | number;
+      username: string;
+      full_name: string;
+      avatar_media_id: string | number | null;
+      caption: string | null;
+      bg_gradient: string;
+      font_style: StoryFontStyle;
+      sticker_text: string | null;
+      audience: StoryAudience;
+      allow_replies: boolean;
+      media_asset_id: string | number | null;
+      media_type: 'image' | 'video' | null;
+      views_count: number;
+      reactions_count: number;
+      viewer_reaction: StoryReactionType | null;
+      viewer_seen: boolean;
+      expires_at: string | Date;
+      created_at: string | Date;
+    }>(
+      `SELECT s.id, s.author_user_id, u.username, u.full_name, u.avatar_media_id,
+              s.caption, s.bg_gradient, s.font_style, s.sticker_text, s.audience, s.allow_replies,
+              s.media_asset_id, m.media_type,
+              s.views_count, s.reactions_count, s.expires_at, s.created_at,
+              sr.reaction_type AS viewer_reaction,
+              TRUE AS viewer_seen
+       FROM stories s
+       JOIN users u ON u.id = s.author_user_id
+       LEFT JOIN media_assets m ON m.id = s.media_asset_id
+       LEFT JOIN story_reactions sr ON sr.story_id = s.id AND sr.user_id = $1::bigint
+       WHERE s.author_user_id = $1::bigint
+       ORDER BY s.created_at DESC, s.id DESC
+       LIMIT 50`,
+      [auth.userId],
+    );
+
+    return res.rows.map((r) => this.mapStoryRow(r, auth.userId));
   }
 
   async markStoryViewed(auth: AuthContext, storyId: string) {
@@ -159,8 +285,13 @@ export class SocialHubService {
 
     return this.db.transaction(async (tx) => {
       const sRes = await tx.query<{ author_user_id: string | number }>(
-        `SELECT author_user_id FROM stories WHERE id = $1 AND expires_at > NOW()`,
-        [storyId],
+        `SELECT s.author_user_id
+         FROM stories s
+         JOIN users u ON u.id = s.author_user_id
+         WHERE s.id = $1 AND s.expires_at > NOW()
+           AND u.account_status IN ${VISIBLE_STATUSES_SQL}
+           AND ${this.storyVisibilitySql('s', '$2::bigint')}`,
+        [storyId, auth.userId],
       );
       if (sRes.rows.length === 0) throw Errors.notFound('Story not found.', 'القصة غير موجودة أو انتهت مدتها.');
       if (await this.rebac.isBlockedEitherWay(auth.userId, String(sRes.rows[0].author_user_id), tx)) {
@@ -178,6 +309,175 @@ export class SocialHubService {
       }
       return { viewed: true, storyId };
     });
+  }
+
+  async reactToStory(auth: AuthContext, storyId: string, reactionType: StoryReactionType) {
+    this.authz.assertAccountCanPerform(auth, 'write');
+
+    return this.db.transaction(async (tx) => {
+      const sRes = await tx.query<{ author_user_id: string | number }>(
+        `SELECT s.author_user_id
+         FROM stories s
+         JOIN users u ON u.id = s.author_user_id
+         WHERE s.id = $1 AND s.expires_at > NOW()
+           AND u.account_status IN ${VISIBLE_STATUSES_SQL}
+           AND ${this.storyVisibilitySql('s', '$2::bigint')}`,
+        [storyId, auth.userId],
+      );
+      if (sRes.rows.length === 0) throw Errors.notFound('Story not found.', 'القصة غير موجودة أو انتهت مدتها.');
+      if (await this.rebac.isBlockedEitherWay(auth.userId, String(sRes.rows[0].author_user_id), tx)) {
+        throw Errors.notFound('Story not found.', 'القصة غير موجودة.');
+      }
+
+      // Ensure view is recorded when reacting
+      const viewIns = await tx.query(
+        `INSERT INTO story_views (story_id, viewer_user_id) VALUES ($1, $2)
+         ON CONFLICT (story_id, viewer_user_id) DO NOTHING
+         RETURNING story_id`,
+        [storyId, auth.userId],
+      );
+      if (viewIns.rows.length > 0) {
+        await tx.query(`UPDATE stories SET views_count = views_count + 1 WHERE id = $1`, [storyId]);
+      }
+
+      const existing = await tx.query<{ reaction_type: StoryReactionType }>(
+        `SELECT reaction_type FROM story_reactions WHERE story_id = $1 AND user_id = $2`,
+        [storyId, auth.userId],
+      );
+
+      let nextReaction: StoryReactionType | null = reactionType;
+      if (existing.rows.length > 0 && existing.rows[0].reaction_type === reactionType) {
+        // Toggle off same reaction
+        await tx.query(`DELETE FROM story_reactions WHERE story_id = $1 AND user_id = $2`, [storyId, auth.userId]);
+        await tx.query(`UPDATE stories SET reactions_count = GREATEST(0, reactions_count - 1) WHERE id = $1`, [storyId]);
+        nextReaction = null;
+      } else if (existing.rows.length > 0) {
+        // Switch reaction
+        await tx.query(
+          `UPDATE story_reactions SET reaction_type = $3, created_at = NOW() WHERE story_id = $1 AND user_id = $2`,
+          [storyId, auth.userId, reactionType],
+        );
+      } else {
+        // Insert new reaction
+        await tx.query(
+          `INSERT INTO story_reactions (story_id, user_id, reaction_type) VALUES ($1, $2, $3)`,
+          [storyId, auth.userId, reactionType],
+        );
+        await tx.query(`UPDATE stories SET reactions_count = reactions_count + 1 WHERE id = $1`, [storyId]);
+      }
+
+      const countRes = await tx.query<{ reactions_count: number }>(`SELECT reactions_count FROM stories WHERE id = $1`, [
+        storyId,
+      ]);
+
+      return {
+        storyId,
+        viewerReaction: nextReaction,
+        reactionsCount: Number(countRes.rows[0]?.reactions_count ?? 0),
+      };
+    });
+  }
+
+  async listStoryViewers(auth: AuthContext, storyId: string): Promise<StoryViewersResponseDto> {
+    this.authz.assertAccountCanPerform(auth, 'read');
+
+    const own = await this.db.query<{ views_count: number; reactions_count: number }>(
+      `SELECT views_count, reactions_count FROM stories WHERE id = $1 AND author_user_id = $2`,
+      [storyId, auth.userId],
+    );
+    if (own.rows.length === 0) {
+      throw Errors.forbidden(
+        'STORY_OWNER_REQUIRED',
+        'Only the story author can inspect viewers.',
+        'فقط صاحب القصة يمكنه عرض قائمة المشاهدين.',
+      );
+    }
+
+    const rows = await this.db.query<{
+      user_id: string | number;
+      username: string;
+      full_name: string;
+      avatar_media_id: string | number | null;
+      viewed_at: string | Date;
+      reaction_type: StoryReactionType | null;
+    }>(
+      `SELECT sv.viewer_user_id AS user_id, u.username, u.full_name, u.avatar_media_id,
+              sv.viewed_at, sr.reaction_type
+       FROM story_views sv
+       JOIN users u ON u.id = sv.viewer_user_id
+       LEFT JOIN story_reactions sr ON sr.story_id = sv.story_id AND sr.user_id = sv.viewer_user_id
+       WHERE sv.story_id = $1
+         AND u.account_status IN ${VISIBLE_STATUSES_SQL}
+         AND ${this.rebac.blockFilterSql('sv.viewer_user_id', '$2::bigint')}
+       ORDER BY (sr.reaction_type IS NOT NULL) DESC, sv.viewed_at DESC
+       LIMIT 100`,
+      [storyId, auth.userId],
+    );
+
+    return {
+      storyId,
+      viewsCount: Number(own.rows[0].views_count ?? 0),
+      reactionsCount: Number(own.rows[0].reactions_count ?? 0),
+      viewers: rows.rows.map((r) => ({
+        user: {
+          id: String(r.user_id),
+          username: r.username,
+          fullName: r.full_name,
+          avatarMediaId: r.avatar_media_id !== null ? String(r.avatar_media_id) : null,
+        },
+        viewedAt: new Date(r.viewed_at).toISOString(),
+        reactionType: r.reaction_type ?? null,
+      })),
+    };
+  }
+
+  async replyToStory(auth: AuthContext, storyId: string, bodyText: string) {
+    this.authz.assertAccountCanPerform(auth, 'write');
+
+    const sRes = await this.db.query<{
+      author_user_id: string | number;
+      caption: string | null;
+      allow_replies: boolean;
+    }>(
+      `SELECT s.author_user_id, s.caption, s.allow_replies
+       FROM stories s
+       JOIN users u ON u.id = s.author_user_id
+       WHERE s.id = $1 AND s.expires_at > NOW()
+         AND u.account_status IN ${VISIBLE_STATUSES_SQL}
+         AND ${this.storyVisibilitySql('s', '$2::bigint')}`,
+      [storyId, auth.userId],
+    );
+    if (sRes.rows.length === 0) throw Errors.notFound('Story not found.', 'القصة غير موجودة أو انتهت مدتها.');
+
+    const story = sRes.rows[0];
+    const authorId = String(story.author_user_id);
+    if (authorId === auth.userId) {
+      throw Errors.conflict(
+        'CANNOT_REPLY_OWN_STORY',
+        'You cannot send a direct reply to your own story.',
+        'لا يمكنك إرسال رد مباشر على قصتك الخاصة.',
+      );
+    }
+    if (!story.allow_replies) {
+      throw Errors.forbidden(
+        'STORY_REPLIES_DISABLED',
+        'Replies are disabled for this story.',
+        'الردود مغلقة على هذه القصة.',
+      );
+    }
+
+    const snippet = story.caption
+      ? story.caption.trim().slice(0, 60) + (story.caption.trim().length > 60 ? '…' : '')
+      : 'قصة مصورة';
+    const messageBody = `↩️ ردّ على قصتك «${snippet}»:\n${bodyText.trim()}`;
+
+    const sent = await this.messages.sendMessageByPeer(auth, authorId, messageBody, null);
+    return {
+      replied: true,
+      storyId,
+      conversationId: sent.message.conversationId,
+      messageId: sent.message.id,
+    };
   }
 
   async deleteStory(auth: AuthContext, storyId: string) {
@@ -363,199 +663,5 @@ export class SocialHubService {
 
       return { eventId, rsvpStatus: status === 'none' ? null : status, attendeesCount: count };
     });
-  }
-
-  // ===========================================================================
-  // 4. DIRECT MESSAGES (1:1 INBOX WITH BILATERAL BLOCK GUARD)
-  // ===========================================================================
-
-  async sendMessage(auth: AuthContext, recipientUserId: string, bodyText: string): Promise<DirectMessageDto> {
-    this.authz.assertAccountCanPerform(auth, 'write');
-    if (recipientUserId === auth.userId) {
-      throw Errors.conflict('SELF_MESSAGE_FORBIDDEN', 'You cannot message yourself.', 'لا يمكنك مراسلة نفسك.');
-    }
-
-    const found = await this.rebac.findUserById(recipientUserId);
-    const { target, relationship } = await this.rebac.resolveVisibleTarget(auth.userId, found);
-    const privacy = await this.rebac.getPrivacySettings(target.id);
-    if (privacy.whoCanMessage === 'friends_only') {
-      if (!relationship.isFriend) {
-        throw Errors.forbidden(
-          'MESSAGING_FRIENDS_ONLY',
-          'This user only accepts messages from friends.',
-          'هذا المستخدم يستقبل الرسائل من الأصدقاء فقط.',
-        );
-      }
-    }
-
-    const ins = await this.db.query<{
-      id: string | number;
-      sender_user_id: string | number;
-      recipient_user_id: string | number;
-      body_text: string;
-      read_at: string | Date | null;
-      created_at: string | Date;
-    }>(
-      `INSERT INTO direct_messages (sender_user_id, recipient_user_id, body_text)
-       VALUES ($1, $2, $3)
-       RETURNING id, sender_user_id, recipient_user_id, body_text, read_at, created_at`,
-      [auth.userId, target.id, bodyText],
-    );
-
-    await this.notifications.emit({
-      recipientUserId: target.id,
-      actorUserId: auth.userId,
-      notificationType: NOTIFICATION_TYPES.DIRECT_MESSAGE_RECEIVED,
-      category: 'friend_requests',
-      payload: { preview: bodyText.slice(0, 80) },
-    });
-
-    const r = ins.rows[0];
-    const messageDto: DirectMessageDto = {
-      id: String(r.id),
-      senderUserId: String(r.sender_user_id),
-      recipientUserId: String(r.recipient_user_id),
-      bodyText: r.body_text,
-      readAt: r.read_at ? new Date(r.read_at).toISOString() : null,
-      createdAt: new Date(r.created_at).toISOString(),
-    };
-
-    // Deliver strictly to sender + recipient personal rooms (NEVER shared rooms)
-    await this.eventBus.publishAfterCommit(
-      undefined,
-      { rooms: [DomainEventBus.userRoom(auth.userId), DomainEventBus.userRoom(target.id)] },
-      {
-        type: REALTIME_EVENT_TYPES.DM_CREATED,
-        entityId: messageDto.id,
-        actorId: auth.userId,
-        payload: messageDto,
-      },
-    );
-
-    return messageDto;
-  }
-
-  async listConversations(auth: AuthContext): Promise<{ conversations: ConversationSummaryDto[]; totalUnread: number }> {
-    this.authz.assertAccountCanPerform(auth, 'read');
-
-    const res = await this.db.query<{
-      peer_id: string | number;
-      username: string;
-      full_name: string;
-      avatar_media_id: string | number | null;
-      body_text: string;
-      sender_user_id: string | number;
-      created_at: string | Date;
-      unread_cnt: string | number;
-    }>(
-      `WITH ranked AS (
-         SELECT
-           CASE WHEN dm.sender_user_id = $1::bigint THEN dm.recipient_user_id ELSE dm.sender_user_id END AS peer_id,
-           dm.body_text,
-           dm.sender_user_id,
-           dm.created_at,
-           ROW_NUMBER() OVER (
-             PARTITION BY CASE WHEN dm.sender_user_id = $1::bigint THEN dm.recipient_user_id ELSE dm.sender_user_id END
-             ORDER BY dm.id DESC
-           ) AS rn
-         FROM direct_messages dm
-         WHERE dm.sender_user_id = $1::bigint OR dm.recipient_user_id = $1::bigint
-       )
-       SELECT r.peer_id, u.username, u.full_name, u.avatar_media_id, r.body_text, r.sender_user_id, r.created_at,
-              (SELECT COUNT(*) FROM direct_messages udm
-               WHERE udm.sender_user_id = r.peer_id AND udm.recipient_user_id = $1::bigint AND udm.read_at IS NULL) AS unread_cnt
-       FROM ranked r
-       JOIN users u ON u.id = r.peer_id
-       WHERE r.rn = 1
-         AND u.account_status IN ${VISIBLE_STATUSES_SQL}
-         AND ${this.rebac.blockFilterSql('r.peer_id', '$1::bigint')}
-       ORDER BY r.created_at DESC
-       LIMIT 30`,
-      [auth.userId],
-    );
-
-    let totalUnread = 0;
-    const conversations: ConversationSummaryDto[] = res.rows.map((r) => {
-      const unread = Number(r.unread_cnt);
-      totalUnread += unread;
-      return {
-        peer: {
-          id: String(r.peer_id),
-          username: r.username,
-          fullName: r.full_name,
-          avatarMediaId: r.avatar_media_id !== null ? String(r.avatar_media_id) : null,
-        },
-        lastMessage: r.body_text,
-        lastMessageAt: new Date(r.created_at).toISOString(),
-        lastMessageBySelf: String(r.sender_user_id) === auth.userId,
-        unreadCount: unread,
-      };
-    });
-
-    return { conversations, totalUnread };
-  }
-
-  async getThread(
-    auth: AuthContext,
-    peerUserId: string,
-    sinceId: string | null = null,
-  ): Promise<DirectMessageDto[]> {
-    this.authz.assertAccountCanPerform(auth, 'read');
-    const found = await this.rebac.findUserById(peerUserId);
-    await this.rebac.resolveVisibleTarget(auth.userId, found);
-
-    // Mark incoming messages from peer as read automatically
-    const markedRes = await this.db.query<{ id: string | number; read_at: string | Date }>(
-      `UPDATE direct_messages SET read_at = NOW()
-       WHERE sender_user_id = $1 AND recipient_user_id = $2 AND read_at IS NULL
-       RETURNING id, read_at`,
-      [peerUserId, auth.userId],
-    );
-
-    if (markedRes.rows.length > 0) {
-      const readAtIso = new Date(markedRes.rows[0].read_at).toISOString();
-      await this.eventBus.publishAfterCommit(
-        undefined,
-        { rooms: [DomainEventBus.userRoom(auth.userId), DomainEventBus.userRoom(peerUserId)] },
-        {
-          type: REALTIME_EVENT_TYPES.DM_READ,
-          entityId: `${peerUserId}:${auth.userId}`,
-          actorId: auth.userId,
-          payload: {
-            peerUserId,
-            readerUserId: auth.userId,
-            readAt: readAtIso,
-            markedCount: markedRes.rows.length,
-          },
-        },
-      );
-    }
-
-    const res = await this.db.query<{
-      id: string | number;
-      sender_user_id: string | number;
-      recipient_user_id: string | number;
-      body_text: string;
-      read_at: string | Date | null;
-      created_at: string | Date;
-    }>(
-      `SELECT id, sender_user_id, recipient_user_id, body_text, read_at, created_at
-       FROM direct_messages
-       WHERE ((sender_user_id = $1 AND recipient_user_id = $2)
-          OR (sender_user_id = $2 AND recipient_user_id = $1))
-         AND ($3::bigint IS NULL OR id > $3::bigint)
-       ORDER BY id ASC
-       LIMIT 100`,
-      [auth.userId, peerUserId, sinceId],
-    );
-
-    return res.rows.map((r) => ({
-      id: String(r.id),
-      senderUserId: String(r.sender_user_id),
-      recipientUserId: String(r.recipient_user_id),
-      bodyText: r.body_text,
-      readAt: r.read_at ? new Date(r.read_at).toISOString() : null,
-      createdAt: new Date(r.created_at).toISOString(),
-    }));
   }
 }

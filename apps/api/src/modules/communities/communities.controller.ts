@@ -19,18 +19,23 @@ import { AuthGuard } from '../authorization/auth.guard';
 import {
   assignPageAdminSchema,
   createCommunityPostSchema,
+  createGroupEventSchema,
+  createGroupRuleSchema,
   createGroupSchema,
   createPageSchema,
+  pinGroupPostSchema,
   updateGroupMemberRoleSchema,
+  updateGroupSchema,
+  voteGroupPollSchema,
 } from './communities.schemas';
 import { CommunitiesService } from './communities.service';
 
 @Controller()
 @UseGuards(AuthGuard)
 export class CommunitiesController {
-  constructor(@Inject(CommunitiesService) private readonly communities: CommunitiesService) { }
+  constructor(@Inject(CommunitiesService) private readonly communities: CommunitiesService) {}
 
-  // --- Groups ---
+  // --- Groups (Facebook-Grade Hub, Detail, Moderation, Polls, Rules, Media & Events) ---
 
   @Post('groups')
   async createGroup(@Req() req: YamnaRequest, @Body() body: unknown) {
@@ -38,13 +43,31 @@ export class CommunitiesController {
   }
 
   @Get('groups')
-  async listGroups(@Req() req: YamnaRequest, @Query('q') q?: string) {
-    return this.communities.listGroups(req.auth!, q);
+  async listGroups(
+    @Req() req: YamnaRequest,
+    @Query('q') q?: string,
+    @Query('filter') filterRaw?: string,
+    @Query('category') category?: string,
+  ) {
+    const filter =
+      filterRaw === 'joined' || filterRaw === 'managed' || filterRaw === 'discover' ? filterRaw : 'all';
+    return this.communities.listGroups(req.auth!, q, filter, category);
+  }
+
+  // Literal route MUST precede groups/:groupId
+  @Get('groups/feed')
+  async listGroupFeed(@Req() req: YamnaRequest) {
+    return this.communities.listGroupFeed(req.auth!);
   }
 
   @Get('groups/:groupId')
   async getGroup(@Req() req: YamnaRequest, @Param('groupId') groupId: string) {
     return this.communities.getGroup(req.auth!, parseIdParam(groupId, 'groupId'));
+  }
+
+  @Patch('groups/:groupId')
+  async updateGroup(@Req() req: YamnaRequest, @Param('groupId') groupId: string, @Body() body: unknown) {
+    return this.communities.updateGroup(req.auth!, parseIdParam(groupId, 'groupId'), updateGroupSchema.parse(body));
   }
 
   @Post('groups/:groupId/join')
@@ -59,14 +82,48 @@ export class CommunitiesController {
     return this.communities.leaveGroup(req.auth!, parseIdParam(groupId, 'groupId'));
   }
 
+  @Post('groups/:groupId/rules')
+  async addGroupRule(@Req() req: YamnaRequest, @Param('groupId') groupId: string, @Body() body: unknown) {
+    return this.communities.addGroupRule(req.auth!, parseIdParam(groupId, 'groupId'), createGroupRuleSchema.parse(body));
+  }
+
+  @Delete('groups/:groupId/rules/:ruleId')
+  async deleteGroupRule(
+    @Req() req: YamnaRequest,
+    @Param('groupId') groupId: string,
+    @Param('ruleId') ruleId: string,
+  ) {
+    return this.communities.deleteGroupRule(
+      req.auth!,
+      parseIdParam(groupId, 'groupId'),
+      parseIdParam(ruleId, 'ruleId'),
+    );
+  }
+
   @Get('groups/:groupId/members')
   async listGroupMembers(
     @Req() req: YamnaRequest,
     @Param('groupId') groupId: string,
     @Query('status') statusRaw?: string,
+    @Query('q') q?: string,
   ) {
     const status = statusRaw === 'pending' ? 'pending' : 'active';
-    return this.communities.listGroupMembers(req.auth!, parseIdParam(groupId, 'groupId'), status);
+    return this.communities.listGroupMembers(req.auth!, parseIdParam(groupId, 'groupId'), status, q);
+  }
+
+  @Delete('groups/:groupId/members/:userId')
+  async removeGroupMember(
+    @Req() req: YamnaRequest,
+    @Param('groupId') groupId: string,
+    @Param('userId') userId: string,
+    @Query('ban') banRaw?: string,
+  ) {
+    return this.communities.removeGroupMember(
+      req.auth!,
+      parseIdParam(groupId, 'groupId'),
+      parseIdParam(userId, 'userId'),
+      banRaw === 'true' || banRaw === '1',
+    );
   }
 
   @Post('groups/:groupId/requests/:userId/approve')
@@ -117,7 +174,11 @@ export class CommunitiesController {
 
   @Post('groups/:groupId/posts')
   async createGroupPost(@Req() req: YamnaRequest, @Param('groupId') groupId: string, @Body() body: unknown) {
-    return this.communities.createGroupPost(req.auth!, parseIdParam(groupId, 'groupId'), createCommunityPostSchema.parse(body));
+    return this.communities.createGroupPost(
+      req.auth!,
+      parseIdParam(groupId, 'groupId'),
+      createCommunityPostSchema.parse(body),
+    );
   }
 
   @Get('groups/:groupId/posts')
@@ -125,11 +186,17 @@ export class CommunitiesController {
     @Req() req: YamnaRequest,
     @Param('groupId') groupId: string,
     @Query('sinceId') sinceIdRaw?: string,
+    @Query('sort') sortRaw?: string,
+    @Query('q') q?: string,
+    @Query('status') statusRaw?: string,
   ) {
+    const sort = sortRaw === 'top' || sortRaw === 'featured' ? sortRaw : 'recent';
+    const status = statusRaw === 'pending' ? 'pending' : 'all';
     return this.communities.listGroupPosts(
       req.auth!,
       parseIdParam(groupId, 'groupId'),
       parseOptionalSinceId(sinceIdRaw),
+      { sort, q, status },
     );
   }
 
@@ -144,6 +211,73 @@ export class CommunitiesController {
       req.auth!,
       parseIdParam(groupId, 'groupId'),
       parseIdParam(postId, 'postId'),
+    );
+  }
+
+  @Post('groups/:groupId/posts/:postId/reject')
+  @HttpCode(HttpStatus.OK)
+  async rejectGroupPost(
+    @Req() req: YamnaRequest,
+    @Param('groupId') groupId: string,
+    @Param('postId') postId: string,
+  ) {
+    return this.communities.rejectGroupPost(
+      req.auth!,
+      parseIdParam(groupId, 'groupId'),
+      parseIdParam(postId, 'postId'),
+    );
+  }
+
+  @Post('groups/:groupId/posts/:postId/pin')
+  @HttpCode(HttpStatus.OK)
+  async pinGroupPost(
+    @Req() req: YamnaRequest,
+    @Param('groupId') groupId: string,
+    @Param('postId') postId: string,
+    @Body() body: unknown,
+  ) {
+    const parsed = pinGroupPostSchema.parse(body);
+    return this.communities.pinGroupPost(
+      req.auth!,
+      parseIdParam(groupId, 'groupId'),
+      parseIdParam(postId, 'postId'),
+      parsed.pinned,
+    );
+  }
+
+  @Post('groups/:groupId/polls/:pollId/vote')
+  @HttpCode(HttpStatus.OK)
+  async voteGroupPoll(
+    @Req() req: YamnaRequest,
+    @Param('groupId') groupId: string,
+    @Param('pollId') pollId: string,
+    @Body() body: unknown,
+  ) {
+    const parsed = voteGroupPollSchema.parse(body);
+    return this.communities.voteGroupPoll(
+      req.auth!,
+      parseIdParam(groupId, 'groupId'),
+      parseIdParam(pollId, 'pollId'),
+      parsed.optionId,
+    );
+  }
+
+  @Get('groups/:groupId/media')
+  async listGroupMedia(@Req() req: YamnaRequest, @Param('groupId') groupId: string) {
+    return this.communities.listGroupMedia(req.auth!, parseIdParam(groupId, 'groupId'));
+  }
+
+  @Get('groups/:groupId/events')
+  async listGroupEvents(@Req() req: YamnaRequest, @Param('groupId') groupId: string) {
+    return this.communities.listGroupEvents(req.auth!, parseIdParam(groupId, 'groupId'));
+  }
+
+  @Post('groups/:groupId/events')
+  async createGroupEvent(@Req() req: YamnaRequest, @Param('groupId') groupId: string, @Body() body: unknown) {
+    return this.communities.createGroupEvent(
+      req.auth!,
+      parseIdParam(groupId, 'groupId'),
+      createGroupEventSchema.parse(body),
     );
   }
 

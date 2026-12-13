@@ -8,6 +8,12 @@ export const REEL_DURATION_ERROR_AR = 'عذراً، لا يمكن أن تتجا�
 
 export const reelAudienceSchema = z.enum(['public', 'followers', 'friends', 'only_me']);
 export const reelAspectRatioSchema = z.enum(['9:16', '16:9', '1:1', '4:5']).default('9:16');
+export const reelReactionTypeSchema = z.enum(['like', 'love', 'haha', 'wow', 'sad', 'angry']);
+export const likeReelSchema = z
+  .object({
+    reactionType: reelReactionTypeSchema.optional().default('like'),
+  })
+  .strict();
 export const reelReportReasonSchema = z.enum([
   'spam',
   'harassment',
@@ -112,6 +118,12 @@ export const createReelCommentSchema = z
   .object({
     commentText: z.string().trim().min(1).max(1000),
     parentCommentId: idString.optional(),
+  })
+  .strict();
+
+export const editReelCommentSchema = z
+  .object({
+    commentText: z.string().trim().min(1).max(1000),
   })
   .strict();
 

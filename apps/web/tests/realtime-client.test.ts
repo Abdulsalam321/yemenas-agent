@@ -507,11 +507,20 @@ async function run() {
     assert.ok(layoutSrc.includes('<QueryProvider>') && layoutSrc.includes('<RealtimeProvider>'));
 
     const socialHubSrc = fs.readFileSync(path.join(webRoot, 'src/components/SocialHubPanels.tsx'), 'utf8');
-    assert.ok(socialHubSrc.includes('useRealtime'), 'MessagesPanel must consume useRealtime() for typing');
-    assert.ok(
-      !/<Avatar\b[^>]*\bonline(?:\s*=\s*\{?\s*true\s*\}?|\s|\/|>)/.test(socialHubSrc),
-      'SocialHubPanels must never reintroduce hardcoded online indicators',
+    const messagingWorkspaceSrc = fs.readFileSync(
+      path.join(webRoot, 'src/features/messaging/MessagingWorkspace.tsx'),
+      'utf8',
     );
+    assert.ok(
+      socialHubSrc.includes('useRealtime') || messagingWorkspaceSrc.includes('useRealtime'),
+      'MessagingWorkspace / MessagesPanel must consume useRealtime() for typing',
+    );
+    for (const src of [socialHubSrc, messagingWorkspaceSrc]) {
+      assert.ok(
+        !/<Avatar\b[^>]*\bonline(?:\s*=\s*\{?\s*true\s*\}?|\s|\/|>)/.test(src),
+        'Messaging panels must never reintroduce hardcoded online indicators',
+      );
+    }
 
     const realtimeClientSrc = fs.readFileSync(path.join(webRoot, 'src/lib/realtime-client.ts'), 'utf8');
     assert.ok(!realtimeClientSrc.includes('query:'), 'Realtime client must never pass tokens in URL query');
@@ -529,6 +538,175 @@ async function run() {
         gatewaySrc.includes('@Inject(InProcessPubSubAdapter)'),
       'Gateway must declare explicit @Inject decorators for tsx watch compatibility',
     );
+  });
+
+  test('9. Phase 2C messaging realtime bridge (out-of-order dm.created, dm.delivered, monotonic dm.read, message_request.*, messaging.cache_purge & emitDelivered dedupe)', () => {
+    const qc = createYamnaQueryClient();
+    const auth = new FakeAuthSession(makeFakeJwt('10', '910'));
+    const createdSockets: FakeSocket[] = [];
+    const mgr = createRealtimeClientManager({
+      apiBaseUrl: 'http://localhost:4000/api/v1',
+      sessionManager: auth as unknown as AuthSessionManager,
+      releaseGraceMs: 0,
+      createSocket: (url, opts) => {
+        const sock = new FakeSocket(url, opts as Record<string, any>);
+        createdSockets.push(sock);
+        return sock;
+      },
+    });
+    const release = mgr.retain();
+
+    try {
+      const sock = createdSockets[0];
+      sock.connected = true;
+      sock.trigger('connect');
+
+      // 9A. emitDelivered deduplicates repeated acks for same (convId, msgId)
+      mgr.emitDelivered('700', '1001');
+      mgr.emitDelivered('700', '1001');
+      const deliveredEmits = sock.emitted.filter((e) => e.event === 'dm:delivered');
+      assert.equal(deliveredEmits.length, 1);
+
+      // 9B. Out-of-order dm.created maintains BigInt ascending order, replaces optimistic clientMessageId & strips localStatus!
+      const threadKey = queryKeys.messages.thread('20');
+      qc.setQueryData(threadKey, [
+        { id: 'temp_1', clientMessageId: 'cid_100', senderUserId: '10', recipientUserId: '20', bodyText: 'First', deliveryStatus: 'sent', localStatus: 'sending', readAt: null, createdAt: '' },
+        { id: '1005', senderUserId: '20', recipientUserId: '10', bodyText: 'Newer', deliveryStatus: 'sent', readAt: null, createdAt: '' },
+      ]);
+      applyRealtimeEventToQueryClient(
+        qc,
+        makeEnvelope('evt_2c_1', REALTIME_EVENT_TYPES.DM_CREATED, {
+          id: '1002',
+          conversationId: '700',
+          clientMessageId: 'cid_100',
+          senderUserId: '10',
+          recipientUserId: '20',
+          bodyText: 'First',
+          deliveryStatus: 'sent',
+          readAt: null,
+          createdAt: '',
+        }),
+        '10',
+      );
+      let thread = qc.getQueryData<any[]>(threadKey)!;
+      assert.deepEqual(thread.map((m) => m.id), ['1002', '1005']);
+      assert.equal(thread[0].localStatus, undefined);
+
+      // 9C. dm.delivered upgrades 'sent' -> 'delivered' and NEVER downgrades 'read'
+      applyRealtimeEventToQueryClient(
+        qc,
+        makeEnvelope('evt_2c_2', REALTIME_EVENT_TYPES.DM_DELIVERED, {
+          conversationId: '700',
+          messageId: '1002',
+          recipientUserId: '20',
+          deliveredAt: '2026-11-24T01:00:00Z',
+        }),
+        '10',
+      );
+      thread = qc.getQueryData<any[]>(threadKey)!;
+      assert.equal(thread[0].deliveryStatus, 'delivered');
+
+      // Monotonic dm.read marks up to lastReadMessageId ('1002') and updates threadMeta.lastReadMessageIdByPeer
+      qc.setQueryData(queryKeys.messages.threadMeta('20'), {
+        conversationId: '700',
+        viewerRequestStatus: 'accepted',
+        peerRequestState: 'accepted',
+        canSend: true,
+        sendBlockedReason: null,
+        peerCanReceiveTyping: true,
+        lastReadMessageIdByPeer: null,
+      });
+      applyRealtimeEventToQueryClient(
+        qc,
+        makeEnvelope('evt_2c_3', REALTIME_EVENT_TYPES.DM_READ, {
+          conversationId: '700',
+          readerUserId: '20',
+          peerUserId: '10',
+          lastReadMessageId: '1002',
+          readAt: '2026-11-24T01:01:00Z',
+          markedCount: 1,
+        }),
+        '10',
+      );
+      thread = qc.getQueryData<any[]>(threadKey)!;
+      assert.equal(thread[0].deliveryStatus, 'read');
+      assert.equal(qc.getQueryData<any>(queryKeys.messages.threadMeta('20')).lastReadMessageIdByPeer, '1002');
+
+      // Late dm.delivered for already-read message MUST NOT downgrade 'read' -> 'delivered'!
+      applyRealtimeEventToQueryClient(
+        qc,
+        makeEnvelope('evt_2c_4', REALTIME_EVENT_TYPES.DM_DELIVERED, {
+          conversationId: '700',
+          messageId: '1002',
+          recipientUserId: '20',
+          deliveredAt: '2026-11-24T01:00:00Z',
+        }),
+        '10',
+      );
+      assert.equal(qc.getQueryData<any[]>(threadKey)![0].deliveryStatus, 'read');
+
+      // 9D. message_request.created / updated / accepted / rejected synchronize requests & threadMeta
+      qc.setQueryData(queryKeys.messages.requests(), { data: [], meta: {} });
+      applyRealtimeEventToQueryClient(
+        qc,
+        makeEnvelope('evt_2c_5', REALTIME_EVENT_TYPES.MESSAGE_REQUEST_CREATED, {
+          conversationId: '701',
+          sender: { id: '30', username: 'u30', fullName: 'User 30', avatarMediaId: null },
+          messageId: '2001',
+          createdAt: '2026-11-24T01:02:00Z',
+          pendingMessagesCount: 1,
+          pendingRequestsCount: 1,
+        }),
+        '10',
+      );
+      assert.equal(qc.getQueryState(queryKeys.messages.requests())?.isInvalidated, true);
+
+      qc.setQueryData(queryKeys.messages.threadMeta('30'), {
+        conversationId: '701',
+        viewerRequestStatus: 'pending_request',
+        peerRequestState: 'accepted',
+        canSend: false,
+        sendBlockedReason: 'MESSAGE_REQUEST_ACCEPTANCE_REQUIRED',
+        peerCanReceiveTyping: false,
+      });
+      applyRealtimeEventToQueryClient(
+        qc,
+        makeEnvelope('evt_2c_6', REALTIME_EVENT_TYPES.MESSAGE_REQUEST_ACCEPTED, {
+          conversationId: '701',
+          acceptedByUserId: '10',
+          peerUserId: '30',
+          acceptedAt: '2026-11-24T01:03:00Z',
+        }),
+        '10',
+      );
+      const acceptedMeta = qc.getQueryData<any>(queryKeys.messages.threadMeta('30'));
+      assert.equal(acceptedMeta.viewerRequestStatus, 'accepted');
+      assert.equal(acceptedMeta.canSend, true);
+
+      // 9E. messaging.cache_purge immediately purges thread, threadMeta, and strips peer from conversations/requests
+      qc.setQueryData(queryKeys.messages.conversations(), {
+        ok: true,
+        data: [{ conversationId: '700', peer: { id: '20' } }, { conversationId: '701', peer: { id: '30' } }],
+        meta: {},
+      });
+      applyRealtimeEventToQueryClient(
+        qc,
+        makeEnvelope('evt_2c_7', REALTIME_EVENT_TYPES.MESSAGING_CACHE_PURGE, {
+          scope: 'messaging',
+          peerUserId: '20',
+          conversationId: '700',
+          reason: 'BILATERAL_BLOCK',
+        }),
+        '10',
+      );
+      assert.equal(qc.getQueryData(queryKeys.messages.thread('20')), undefined);
+      assert.equal(qc.getQueryData(queryKeys.messages.threadMeta('20')), undefined);
+      const remainingConvs = qc.getQueryData<any>(queryKeys.messages.conversations()).data;
+      assert.deepEqual(remainingConvs.map((c: any) => c.peer.id), ['30']);
+    } finally {
+      release();
+      qc.clear();
+    }
   });
 
   let passed = 0;

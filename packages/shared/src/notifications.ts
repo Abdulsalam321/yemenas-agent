@@ -12,6 +12,7 @@ export const NOTIFICATION_TYPES = {
   GROUP_JOIN_APPROVED: 'group_join_approved',
   REEL_LIKED: 'reel_liked',
   REEL_COMMENTED: 'reel_commented',
+  REPORT_UPDATED: 'report_updated',
   SECURITY_LOGIN_ALERT: 'security_login_alert',
 } as const;
 
@@ -19,6 +20,7 @@ export type NotificationType = (typeof NOTIFICATION_TYPES)[keyof typeof NOTIFICA
 
 export type NotificationCategory =
   | 'friend_requests'
+  | 'messages'
   | 'comments'
   | 'reactions'
   | 'groups'
@@ -42,6 +44,7 @@ export interface NotificationActorDTO {
   id: string;
   username: string;
   fullName: string;
+  avatarMediaId?: string | null;
 }
 
 export interface NotificationItemDTO {
@@ -58,6 +61,7 @@ export interface NotificationPreferencesDTO {
   pushEnabled: boolean;
   emailEnabled: boolean;
   friendRequestsPush: boolean;
+  messagesPush: boolean;
   commentsPush: boolean;
   reactionsPush: boolean;
   groupsPush: boolean;

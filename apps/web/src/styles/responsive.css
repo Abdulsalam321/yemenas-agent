@@ -1,0 +1,389 @@
+/* ============================================================================
+ * YAMNA — Exact 7-Range Responsive Architecture (320px -> 1920px+)
+ * ============================================================================ */
+
+/* ============================================================================
+ * 12. EXACT 7-RANGE RESPONSIVE ARCHITECTURE
+ *     Band 1: 320–374px  (Base + tiny-phone tightening below)
+ *     Band 2: 375–767px  (Standard Mobile)
+ *     Band 3: 768–1023px (Tablet — Adaptive Topbar, Drawer, Balanced 1–2 Col)
+ *     Band 4: 1024–1279px (Small Desktop — 3-State Collapsible Sidebar Active)
+ *     Band 5: 1280–1599px (Standard Desktop — Full 3-Column Home + Widgets)
+ *     Band 6: 1600–1919px (Large Desktop — Expanded Spacing & Columns)
+ *     Band 7: 1920px+    (Ultrawide — Capped 1520px Centered Canvas)
+ * ============================================================================ */
+
+/* Band 1: 320px – 374px (Small Mobile Polish) */
+@media (max-width: 374px) {
+  .topbar-inner,
+  .hm-topbar-inner {
+    padding-inline: 0.45rem;
+    gap: 0.35rem;
+  }
+
+  .hm-wordmark-text {
+    font-size: 1.35rem;
+  }
+
+  .fb-circle-btn {
+    width: 34px;
+    height: 34px;
+  }
+
+  .card {
+    padding: 0.78rem;
+  }
+
+  .ds-action-btn {
+    font-size: 0.73rem;
+    gap: 0.22rem;
+    padding-inline: 0.2rem;
+  }
+
+  .ds-profile-cover {
+    height: 112px;
+  }
+
+  .avatar.xl {
+    width: 74px;
+    height: 74px;
+    font-size: 1.45rem;
+  }
+
+  .fb-name-row {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* Band 2: 375px – 767px (Standard Mobile) */
+@media (min-width: 375px) {
+  .main-wrap {
+    padding-inline: 0.75rem;
+    padding-block-start: 0.85rem;
+  }
+
+  .topbar-inner,
+  .hm-topbar-inner {
+    padding-inline: 0.85rem;
+  }
+
+  .hm-story-tile {
+    flex-basis: 104px;
+    height: 168px;
+  }
+
+  .ds-profile-cover {
+    height: 134px;
+  }
+}
+
+/* Band 3: 768px – 1023px (Tablet — Clean Header, Slide-In Drawer, Adaptive Columns) */
+@media (min-width: 768px) {
+  .topbar-inner,
+  .hm-topbar-inner {
+    padding-inline: 1.1rem;
+    gap: 0.75rem;
+  }
+
+  .hm-wordmark-text {
+    font-size: 1.65rem;
+  }
+
+  .topbar-nav,
+  .hm-top-tabs {
+    display: flex;
+    gap: 0.35rem;
+  }
+
+  .hm-top-tab {
+    min-width: 78px;
+    padding: 0.28rem 0.72rem;
+  }
+
+  .fb-mobile-search-btn,
+  .mobile-bottom-nav {
+    display: none;
+  }
+
+  .main-wrap {
+    padding-block: 1.1rem 2.25rem;
+    padding-inline: 1.2rem;
+  }
+
+  .ym-home-workspace {
+    max-width: 680px;
+    margin-inline: auto;
+  }
+
+  .grid-2 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 1.05rem;
+  }
+
+  .split-sidebar-layout {
+    grid-template-columns: 275px minmax(0, 1fr);
+    gap: 1.1rem;
+  }
+
+  .ds-profile-cover {
+    height: 170px;
+  }
+
+  .avatar.xl {
+    width: 96px;
+    height: 96px;
+    font-size: 1.9rem;
+  }
+
+  .ds-profile-avatar-overlap {
+    margin-top: -48px;
+  }
+
+  .ds-profile-header-body {
+    padding: 0 1.25rem 1.15rem;
+  }
+
+  .ds-profile-identity {
+    flex-direction: row;
+    align-items: flex-end;
+    gap: 1rem;
+  }
+
+  .ds-profile-titles {
+    padding-bottom: 0.15rem;
+  }
+
+  .ds-profile-name {
+    font-size: 1.4rem;
+  }
+
+  .fb-auth-page {
+    grid-template-columns: minmax(0, 1.08fr) minmax(0, 420px);
+    gap: 2.25rem;
+    padding-block: 2.5rem;
+  }
+
+  .fb-auth-mobile-header {
+    display: none;
+  }
+
+  .fb-auth-brand-col {
+    display: block;
+  }
+}
+
+/* Band 4: 1024px – 1279px (Small Desktop — Persistent 3-State Collapsible Sidebar) */
+@media (min-width: 1024px) {
+  .topbar-inner,
+  .hm-topbar-inner {
+    padding-inline: 1.25rem;
+  }
+
+  .ym-drawer-trigger-btn,
+  .ym-compact-search-btn {
+    display: none;
+  }
+
+  .ym-sidebar-reopen-btn {
+    display: inline-grid;
+  }
+
+  .hm-search-pill {
+    display: flex;
+    width: 210px;
+  }
+
+  .hm-top-tabs {
+    gap: 0.35rem;
+  }
+
+  .hm-top-tab {
+    min-width: 84px;
+    padding: 0 1.1rem;
+  }
+
+  /* Move desktop toasts to bottom-start so they never collide with bottom-end MiniChatDock */
+  .ds-toast-container {
+    inset-inline-start: 1.25rem;
+    inset-inline-end: auto;
+  }
+
+  .main-wrap {
+    padding-inline: 1.25rem;
+    padding-block: 1.2rem 2.5rem;
+  }
+
+  .ym-desktop-sidebar {
+    display: block;
+  }
+
+  .ym-app-shell.sidebar-expanded {
+    grid-template-columns: 236px minmax(0, 1fr);
+    gap: 1.15rem;
+  }
+
+  .ym-app-shell.sidebar-compact {
+    grid-template-columns: var(--yamna-sidebar-compact) minmax(0, 1fr);
+    gap: 1.15rem;
+  }
+
+  .ym-app-shell.sidebar-hidden {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .ym-home-workspace {
+    max-width: 700px;
+    margin-inline: auto;
+  }
+
+  .split-sidebar-layout {
+    grid-template-columns: 290px minmax(0, 1fr);
+    gap: 1.2rem;
+  }
+
+  .split-discovery-layout {
+    grid-template-columns: minmax(0, 1.25fr) minmax(290px, 0.9fr);
+    gap: 1.2rem;
+  }
+
+  .ds-profile-header-body {
+    flex-direction: row;
+    align-items: flex-end;
+    justify-content: space-between;
+  }
+
+  .ds-profile-cover {
+    height: 196px;
+  }
+
+  .avatar.xl {
+    width: 106px;
+    height: 106px;
+    font-size: 2.05rem;
+  }
+
+  .ds-profile-avatar-overlap {
+    margin-top: -54px;
+  }
+}
+
+/* Band 5: 1280px – 1599px (Standard Desktop — Full 3-Zone Home + Full Header) */
+@media (min-width: 1280px) {
+  .topbar-inner,
+  .hm-topbar-inner {
+    padding-inline: 1.5rem;
+  }
+
+  .hm-wordmark-text {
+    font-size: 1.75rem;
+  }
+
+  .hm-wordmark-sub {
+    display: block;
+  }
+
+  .hm-search-pill {
+    width: 240px;
+  }
+
+  .hm-top-tabs {
+    gap: 0.45rem;
+  }
+
+  .hm-top-tab {
+    min-width: 102px;
+    padding: 0 1.35rem;
+  }
+
+  .main-wrap {
+    padding-inline: 1rem;
+    padding-top: 0.95rem;
+  }
+
+  .ym-app-shell.sidebar-expanded {
+    grid-template-columns: var(--yamna-sidebar-expanded) minmax(0, 1fr);
+    gap: 1.1rem;
+  }
+
+  .ym-app-shell.sidebar-compact {
+    grid-template-columns: var(--yamna-sidebar-compact) minmax(0, 1fr);
+    gap: 1.1rem;
+  }
+
+  .ym-home-workspace {
+    max-width: none;
+    grid-template-columns: minmax(0, 620px) var(--yamna-endrail-w);
+    justify-content: space-between;
+    gap: 1.25rem;
+  }
+
+  .rail-end {
+    display: block;
+  }
+
+  .split-sidebar-layout {
+    grid-template-columns: 310px minmax(0, 1fr);
+    gap: 1.25rem;
+  }
+
+  .split-discovery-layout {
+    grid-template-columns: minmax(0, 1.3fr) minmax(320px, 0.9fr);
+    gap: 1.25rem;
+  }
+
+  .ds-profile-cover {
+    height: 210px;
+  }
+}
+
+/* Band 6: 1600px – 1919px (Large Desktop — Generous Rhythm & Controlled Max-Widths) */
+@media (min-width: 1600px) {
+  .topbar-inner,
+  .hm-topbar-inner {
+    padding-inline: 1.75rem;
+  }
+
+  .hm-search-pill {
+    width: 260px;
+  }
+
+  .main-wrap {
+    padding-inline: 1.75rem;
+  }
+
+  .ym-app-shell.sidebar-expanded {
+    gap: 1.5rem;
+  }
+
+  .ym-home-workspace {
+    grid-template-columns: minmax(0, 700px) 308px;
+    gap: 1.5rem;
+  }
+
+  .ym-profile-container {
+    max-width: 1060px;
+  }
+
+  .split-sidebar-layout {
+    grid-template-columns: 330px minmax(0, 1fr);
+    gap: 1.4rem;
+  }
+
+  .split-discovery-layout {
+    grid-template-columns: minmax(0, 1.35fr) minmax(350px, 0.9fr);
+    gap: 1.4rem;
+  }
+}
+
+/* Band 7: 1920px+ (Ultrawide — Capped 1520px Centered Canvas, Zero Over-Stretching) */
+@media (min-width: 1920px) {
+  .ym-home-workspace {
+    grid-template-columns: minmax(0, 720px) 320px;
+    gap: 1.75rem;
+  }
+
+  .ym-profile-container {
+    max-width: 1100px;
+  }
+}
+

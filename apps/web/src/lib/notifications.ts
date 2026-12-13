@@ -82,6 +82,22 @@ export function formatNotificationText(item: NotificationItem, ar: boolean): str
       return ar ? `أُعجب ${actorName} بفيديو الريلز الخاص بك.` : `${actorName} liked your Reel.`;
     case NOTIFICATION_TYPES.REEL_COMMENTED:
       return ar ? `علّق ${actorName} على فيديو الريلز الخاص بك.` : `${actorName} commented on your Reel.`;
+    case NOTIFICATION_TYPES.REPORT_UPDATED: {
+      const decision = typeof item.payload.decision === 'string' ? item.payload.decision : '';
+      if (decision === 'resolved_removed') {
+        return ar
+          ? 'تحديث بلاغك: تمت مراجعة بلاغك وإزالة المحتوى المخالف.'
+          : 'Report update: we reviewed your report and removed the violating content.';
+      }
+      if (decision === 'resolved_warned') {
+        return ar
+          ? 'تحديث بلاغك: تمت مراجعة بلاغك وتوجيه تحذير إشرافي.'
+          : 'Report update: we reviewed your report and issued a warning.';
+      }
+      return ar
+        ? 'تحديث بلاغك: تمت مراجعة بلاغك وإغلاقه من قِبل فريق السلامة.'
+        : 'Report update: your report has been reviewed by YAMNA Safety.';
+    }
     case NOTIFICATION_TYPES.SECURITY_LOGIN_ALERT:
       return ar
         ? 'تنبيه أمني إلزامي: تم رصد نشاط تسجيل دخول على حسابك.'

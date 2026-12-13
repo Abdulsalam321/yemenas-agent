@@ -1,0 +1,1436 @@
+/* ============================================================================
+ * YAMNA — Facebook-Grade Groups Ecosystem (Hub, Discovery, Detail, Moderation)
+ * Logical RTL/LTR CSS · Dark Mode Native · Mobile-First (320px -> 1920px+)
+ * ============================================================================ */
+
+/* ============================================================================
+ * 1. GROUPS HUB LAYOUT (/groups — Start Rail + Main Stage)
+ * ============================================================================ */
+.ym-grp-hub-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1.15rem;
+  align-items: start;
+}
+
+@media (min-width: 960px) {
+  .ym-grp-hub-layout {
+    grid-template-columns: 310px minmax(0, 1fr);
+    gap: 1.25rem;
+  }
+}
+
+.ym-grp-hub-rail {
+  padding: 1rem;
+}
+
+@media (min-width: 960px) {
+  .ym-grp-hub-rail {
+    position: sticky;
+    top: calc(var(--yamna-topbar-h) + 1rem);
+    max-height: calc(100dvh - var(--yamna-topbar-h) - 2rem);
+    overflow-y: auto;
+  }
+}
+
+.ym-grp-hub-rail-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-bottom: 0.75rem;
+}
+
+.ym-grp-hub-rail-head h1 {
+  margin: 0;
+  font-size: 1.32rem;
+  font-weight: 900;
+  color: var(--yamna-text-primary);
+}
+
+.ym-grp-hub-nav {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  margin-bottom: 0.75rem;
+}
+
+.ym-grp-hub-nav-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  padding: 0.52rem 0.65rem;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--yamna-text-primary);
+  font-size: 0.92rem;
+  font-weight: 700;
+  cursor: pointer;
+  text-align: start;
+  transition: background-color var(--yamna-dur-fast) var(--yamna-ease),
+    color var(--yamna-dur-fast) var(--yamna-ease);
+}
+
+.ym-grp-hub-nav-item:hover {
+  background-color: var(--yamna-surface-subtle);
+}
+
+.ym-grp-hub-nav-item.active {
+  background-color: var(--yamna-primary-light);
+  color: var(--yamna-primary);
+}
+
+.ym-grp-hub-icon {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  background-color: var(--yamna-surface-subtle);
+  color: var(--yamna-text-primary);
+  display: inline-grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+
+.ym-grp-hub-nav-item.active .ym-grp-hub-icon {
+  background-color: var(--yamna-primary);
+  color: #ffffff;
+}
+
+.ym-grp-create-full-btn {
+  width: 100%;
+  min-height: 40px;
+  background-color: var(--yamna-primary-light);
+  color: var(--yamna-primary);
+  border: 1px solid transparent;
+  font-weight: 800;
+  gap: 0.4rem;
+}
+
+.ym-grp-create-full-btn:hover {
+  background-color: var(--yamna-primary);
+  color: #ffffff;
+}
+
+.ym-grp-rail-section {
+  margin-top: 1rem;
+  padding-top: 0.85rem;
+  border-top: 1px solid var(--yamna-border-subtle);
+}
+
+.ym-grp-rail-label {
+  font-size: 0.8rem;
+  font-weight: 800;
+  color: var(--yamna-text-secondary);
+  margin-bottom: 0.45rem;
+}
+
+.ym-grp-shortcut-row {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0.42rem 0.45rem;
+  border-radius: 10px;
+  color: var(--yamna-text-primary);
+  text-decoration: none;
+  transition: background-color var(--yamna-dur-fast) var(--yamna-ease);
+}
+
+.ym-grp-shortcut-row:hover {
+  background-color: var(--yamna-surface-subtle);
+  text-decoration: none;
+}
+
+.ym-grp-shortcut-thumb {
+  width: 42px;
+  height: 42px;
+  border-radius: 10px;
+  background: linear-gradient(135deg, var(--yamna-primary-dark), var(--yamna-primary));
+  background-size: cover;
+  background-position: center;
+  color: #ffffff;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+
+.ym-grp-shortcut-copy {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  line-height: 1.25;
+}
+
+.ym-grp-shortcut-copy strong {
+  font-size: 0.86rem;
+  font-weight: 700;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ym-grp-shortcut-copy span {
+  font-size: 0.74rem;
+  color: var(--yamna-text-secondary);
+}
+
+.ym-grp-hub-stage {
+  min-width: 0;
+}
+
+.ym-grp-stage-head h2 {
+  margin: 0;
+  font-size: 1.2rem;
+  font-weight: 900;
+  color: var(--yamna-text-primary);
+}
+
+.ym-grp-stage-head p {
+  margin: 0.2rem 0 0;
+  font-size: 0.86rem;
+  color: var(--yamna-text-secondary);
+}
+
+/* Category Filter Chips */
+.ym-grp-cat-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+}
+
+.ym-grp-cat-chip {
+  padding: 0.42rem 0.85rem;
+  border-radius: var(--yamna-radius-pill);
+  border: 1px solid var(--yamna-border);
+  background-color: var(--yamna-surface);
+  color: var(--yamna-text-primary);
+  font-size: 0.82rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background-color var(--yamna-dur-fast) var(--yamna-ease),
+    color var(--yamna-dur-fast) var(--yamna-ease),
+    border-color var(--yamna-dur-fast) var(--yamna-ease);
+}
+
+.ym-grp-cat-chip:hover {
+  background-color: var(--yamna-surface-subtle);
+}
+
+.ym-grp-cat-chip.active {
+  background-color: var(--yamna-primary);
+  border-color: var(--yamna-primary);
+  color: #ffffff;
+}
+
+/* Discovery Cards Grid */
+.ym-grp-cards-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(255px, 1fr));
+  gap: 1rem;
+}
+
+.ym-grp-discover-card {
+  padding: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  transition: transform var(--yamna-dur-fast) var(--yamna-ease),
+    box-shadow var(--yamna-dur-fast) var(--yamna-ease);
+}
+
+.ym-grp-discover-card:hover {
+  transform: translateY(-2px);
+  box-shadow: var(--yamna-shadow-md);
+}
+
+.ym-grp-card-cover-link {
+  display: block;
+  text-decoration: none;
+}
+
+.ym-grp-card-cover {
+  position: relative;
+  height: 132px;
+  background: linear-gradient(135deg, #7c0a28 0%, var(--yamna-primary) 55%, #d6335c 100%);
+  background-size: cover;
+  background-position: center;
+  color: rgba(255, 255, 255, 0.9);
+  display: grid;
+  place-items: center;
+}
+
+.ym-grp-card-cat-badge {
+  position: absolute;
+  top: 0.6rem;
+  inset-inline-start: 0.6rem;
+  padding: 0.22rem 0.6rem;
+  border-radius: var(--yamna-radius-pill);
+  background: rgba(18, 19, 22, 0.64);
+  backdrop-filter: blur(4px);
+  color: #ffffff;
+  font-size: 0.72rem;
+  font-weight: 700;
+}
+
+.ym-grp-card-body {
+  padding: 0.9rem;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 0.38rem;
+}
+
+.ym-grp-card-title {
+  font-size: 0.98rem;
+  font-weight: 800;
+  color: var(--yamna-text-primary);
+  text-decoration: none;
+  line-height: 1.3;
+}
+
+.ym-grp-card-title:hover {
+  color: var(--yamna-primary);
+  text-decoration: underline;
+}
+
+.ym-grp-card-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.3rem;
+  font-size: 0.78rem;
+  color: var(--yamna-text-secondary);
+}
+
+.ym-grp-card-desc {
+  margin: 0.2rem 0 0;
+  font-size: 0.83rem;
+  color: var(--yamna-text-secondary);
+  line-height: 1.48;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+/* ============================================================================
+ * 2. FACEBOOK-EXACT GROUP DETAIL PAGE (/groups/:groupId)
+ * ============================================================================ */
+.ym-grp-detail-page {
+  width: 100%;
+  max-width: 1060px;
+  margin-inline: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+
+.ym-grp-breadcrumb {
+  display: flex;
+  align-items: center;
+}
+
+.ym-grp-back-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.38rem 0.75rem;
+  border-radius: var(--yamna-radius-pill);
+  background-color: var(--yamna-surface);
+  border: 1px solid var(--yamna-border);
+  color: var(--yamna-text-primary);
+  font-size: 0.84rem;
+  font-weight: 700;
+  text-decoration: none;
+  transition: background-color var(--yamna-dur-fast) var(--yamna-ease);
+}
+
+.ym-grp-back-link:hover {
+  background-color: var(--yamna-surface-subtle);
+  text-decoration: none;
+}
+
+.ym-grp-hero-card {
+  padding: 0;
+  overflow: hidden;
+}
+
+.ym-grp-cover-wrap {
+  position: relative;
+}
+
+.ym-grp-cover-banner {
+  height: 190px;
+  background: linear-gradient(135deg, #6b0822 0%, var(--yamna-primary) 52%, #cf325b 100%);
+  background-size: cover;
+  background-position: center;
+  display: grid;
+  place-items: center;
+}
+
+@media (min-width: 768px) {
+  .ym-grp-cover-banner {
+    height: 270px;
+  }
+}
+
+.ym-grp-cover-emblem {
+  width: 76px;
+  height: 76px;
+  border-radius: 20px;
+  background: rgba(255, 255, 255, 0.16);
+  backdrop-filter: blur(6px);
+  color: #ffffff;
+  display: grid;
+  place-items: center;
+}
+
+.ym-grp-cover-edit-btn {
+  position: absolute;
+  bottom: 0.75rem;
+  inset-inline-end: 0.85rem;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.45rem 0.85rem;
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  border-radius: var(--yamna-radius-sm);
+  background: rgba(18, 19, 22, 0.68);
+  backdrop-filter: blur(6px);
+  color: #ffffff;
+  font-size: 0.82rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.ym-grp-cover-edit-btn:hover {
+  background: rgba(18, 19, 22, 0.84);
+}
+
+/* Iconic Facebook "Group managed by ..." Brand Strip */
+.ym-grp-managed-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  padding: 0.55rem 1.25rem;
+  background-color: var(--yamna-primary);
+  color: #ffffff;
+  font-size: 0.84rem;
+  font-weight: 700;
+}
+
+.ym-grp-managed-link {
+  color: #ffffff;
+  font-weight: 800;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.ym-grp-managed-link:hover {
+  color: #ffffff;
+  opacity: 0.92;
+}
+
+.ym-grp-identity-wrap {
+  padding: 1.15rem 1.25rem 0.9rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.9rem;
+}
+
+@media (min-width: 768px) {
+  .ym-grp-identity-wrap {
+    flex-direction: row;
+    align-items: flex-end;
+    justify-content: space-between;
+  }
+}
+
+.ym-grp-identity-main {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.42rem;
+}
+
+.ym-grp-title {
+  margin: 0;
+  font-size: clamp(1.38rem, 2.5vw, 1.85rem);
+  font-weight: 900;
+  color: var(--yamna-text-primary);
+  line-height: 1.2;
+}
+
+.ym-grp-meta-line {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.42rem;
+  font-size: 0.88rem;
+  color: var(--yamna-text-secondary);
+}
+
+.ym-grp-meta-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.28rem;
+}
+
+.ym-grp-members-count-btn {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  color: var(--yamna-text-secondary);
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.ym-grp-members-count-btn:hover {
+  color: var(--yamna-primary);
+  text-decoration: underline;
+}
+
+.ym-grp-meta-tag {
+  padding: 0.14rem 0.55rem;
+  border-radius: var(--yamna-radius-pill);
+  background-color: var(--yamna-surface-subtle);
+  color: var(--yamna-text-primary);
+  font-size: 0.78rem;
+  font-weight: 700;
+}
+
+/* Overlapping Member Avatars Stack */
+.ym-grp-avatar-stack {
+  display: inline-flex;
+  align-items: center;
+  border: 0;
+  background: transparent;
+  padding: 0.15rem 0 0;
+  cursor: pointer;
+  width: fit-content;
+}
+
+.ym-grp-stack-item {
+  display: inline-flex;
+  border: 2px solid var(--yamna-surface);
+  border-radius: 50%;
+  margin-inline-start: -8px;
+}
+
+.ym-grp-stack-item:first-child {
+  margin-inline-start: 0;
+}
+
+.ym-grp-hero-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  flex-shrink: 0;
+}
+
+.ym-grp-btn-joined {
+  gap: 0.35rem;
+}
+
+/* Facebook-Exact Horizontal Group Tab Bar */
+.ym-grp-tablist {
+  display: flex;
+  align-items: center;
+  gap: 0.2rem;
+  padding: 0 1rem;
+  border-top: 1px solid var(--yamna-border);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.ym-grp-tablist::-webkit-scrollbar {
+  display: none;
+}
+
+.ym-grp-tab {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.38rem;
+  padding: 0.82rem 0.9rem;
+  border: 0;
+  background: transparent;
+  color: var(--yamna-text-secondary);
+  font-size: 0.9rem;
+  font-weight: 700;
+  white-space: nowrap;
+  cursor: pointer;
+  border-radius: var(--yamna-radius-sm) var(--yamna-radius-sm) 0 0;
+  transition: color var(--yamna-dur-fast) var(--yamna-ease),
+    background-color var(--yamna-dur-fast) var(--yamna-ease);
+}
+
+.ym-grp-tab:hover {
+  background-color: var(--yamna-surface-subtle);
+  color: var(--yamna-text-primary);
+}
+
+.ym-grp-tab.active {
+  color: var(--yamna-primary);
+}
+
+.ym-grp-tab.active::after {
+  content: '';
+  position: absolute;
+  bottom: 0;
+  inset-inline: 0.45rem;
+  height: 3px;
+  border-radius: 3px 3px 0 0;
+  background-color: var(--yamna-primary);
+}
+
+.ym-grp-tab-count {
+  padding: 0.08rem 0.45rem;
+  border-radius: var(--yamna-radius-pill);
+  background-color: var(--yamna-surface-subtle);
+  color: var(--yamna-text-secondary);
+  font-size: 0.72rem;
+  font-weight: 800;
+}
+
+.ym-grp-tab-badge {
+  min-width: 20px;
+  height: 20px;
+  padding-inline: 5px;
+  border-radius: var(--yamna-radius-pill);
+  background-color: var(--yamna-primary);
+  color: #ffffff;
+  font-size: 0.7rem;
+  font-weight: 800;
+  display: inline-grid;
+  place-items: center;
+}
+
+/* ============================================================================
+ * 3. FACEBOOK 2-COLUMN ASYMMETRIC DISCUSSION LAYOUT (63% / 37%)
+ * ============================================================================ */
+.ym-grp-discussion-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1rem;
+  align-items: start;
+}
+
+@media (min-width: 960px) {
+  .ym-grp-discussion-grid {
+    grid-template-columns: minmax(0, 1.65fr) minmax(290px, 1fr);
+    gap: 1.15rem;
+  }
+}
+
+.ym-grp-main-col {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.9rem;
+}
+
+.ym-grp-side-col {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.9rem;
+}
+
+@media (min-width: 960px) {
+  .ym-grp-side-col {
+    position: sticky;
+    top: calc(var(--yamna-topbar-h) + 1rem);
+  }
+}
+
+.ym-grp-single-col {
+  max-width: 780px;
+  width: 100%;
+  margin-inline: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 0.95rem;
+}
+
+/* Collapsible Featured Section ("العناصر المميزة") */
+.ym-grp-featured-box {
+  padding: 0;
+  overflow: hidden;
+}
+
+.ym-grp-featured-head {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0.85rem 1.05rem;
+  border: 0;
+  background: transparent;
+  color: var(--yamna-text-primary);
+  cursor: pointer;
+}
+
+.ym-grp-featured-head h2 {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 800;
+}
+
+.ym-grp-info-dot {
+  color: var(--yamna-text-secondary);
+  display: inline-grid;
+  place-items: center;
+}
+
+.ym-grp-featured-list {
+  padding: 0 0.85rem 0.85rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+/* Sticky About / Rules / Recent Media Sidebar Cards */
+.ym-grp-side-card {
+  padding: 1rem 1.05rem;
+}
+
+.ym-grp-side-card h2 {
+  margin: 0 0 0.7rem;
+  font-size: 1.02rem;
+  font-weight: 800;
+  color: var(--yamna-text-primary);
+}
+
+.ym-grp-about-desc {
+  margin: 0;
+  font-size: 0.88rem;
+  color: var(--yamna-text-primary);
+  line-height: 1.55;
+  white-space: pre-wrap;
+}
+
+.ym-grp-about-facts {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.ym-grp-fact-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.65rem;
+  color: var(--yamna-text-primary);
+}
+
+.ym-grp-fact-row svg {
+  margin-top: 2px;
+  color: var(--yamna-text-secondary);
+  flex-shrink: 0;
+}
+
+.ym-grp-fact-row strong {
+  display: block;
+  font-size: 0.88rem;
+  font-weight: 800;
+}
+
+.ym-grp-fact-row span {
+  display: block;
+  font-size: 0.8rem;
+  color: var(--yamna-text-secondary);
+  line-height: 1.42;
+}
+
+/* Group Rules */
+.ym-grp-rules-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+}
+
+.ym-grp-rule-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.6rem;
+}
+
+.ym-grp-rule-num {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background-color: var(--yamna-primary-light);
+  color: var(--yamna-primary);
+  font-size: 0.76rem;
+  font-weight: 800;
+  display: inline-grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+
+.ym-grp-rule-item strong {
+  display: block;
+  font-size: 0.88rem;
+  font-weight: 700;
+  color: var(--yamna-text-primary);
+}
+
+.ym-grp-rule-item p {
+  margin: 0.15rem 0 0;
+  font-size: 0.8rem;
+  color: var(--yamna-text-secondary);
+  line-height: 1.45;
+}
+
+/* Recent Media 3×3 Grid */
+.ym-grp-recent-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.35rem;
+  border-radius: 10px;
+  overflow: hidden;
+}
+
+.ym-grp-recent-thumb {
+  aspect-ratio: 1 / 1;
+  padding: 0;
+  border: 0;
+  background-color: var(--yamna-surface-subtle);
+  cursor: pointer;
+  overflow: hidden;
+}
+
+.ym-grp-recent-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  transition: transform var(--yamna-dur-fast) var(--yamna-ease);
+}
+
+.ym-grp-recent-thumb:hover img {
+  transform: scale(1.06);
+}
+
+.ym-grp-recent-vid {
+  width: 100%;
+  height: 100%;
+  display: grid;
+  place-items: center;
+  font-size: 1.25rem;
+}
+
+/* ============================================================================
+ * 4. GROUP COMPOSER, FILTER BAR, POLLS & POST CARDS
+ * ============================================================================ */
+.ym-grp-composer {
+  padding: 0.9rem 1rem 0.6rem;
+}
+
+.ym-grp-composer-top {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+}
+
+.ym-grp-anon-avatar {
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  background: linear-gradient(135deg, #4b5563, #1f2937);
+  color: #ffffff;
+  display: inline-grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+
+.ym-grp-composer-pill {
+  flex: 1;
+  min-height: 42px;
+  padding: 0.55rem 1rem;
+  border: 1px solid var(--yamna-border);
+  border-radius: var(--yamna-radius-pill);
+  background-color: var(--yamna-surface-subtle);
+  color: var(--yamna-text-secondary);
+  text-align: start;
+  font-size: 0.92rem;
+  cursor: pointer;
+  transition: background-color var(--yamna-dur-fast) var(--yamna-ease);
+}
+
+.ym-grp-composer-pill:hover {
+  background-color: var(--yamna-surface-hover);
+}
+
+.ym-grp-composer-author-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+}
+
+.ym-grp-composer-textarea {
+  resize: vertical;
+  min-height: 82px;
+}
+
+.ym-grp-composer-thumbs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-top: 0.65rem;
+}
+
+.ym-grp-composer-thumb {
+  position: relative;
+  width: 78px;
+  height: 78px;
+  border-radius: 10px;
+  overflow: hidden;
+  border: 1px solid var(--yamna-border);
+  background-color: var(--yamna-surface-subtle);
+}
+
+.ym-grp-composer-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.ym-grp-composer-thumb-vid {
+  width: 100%;
+  height: 100%;
+  display: grid;
+  place-items: center;
+  font-size: 1.5rem;
+}
+
+.ym-grp-thumb-rm {
+  position: absolute;
+  top: 4px;
+  inset-inline-end: 4px;
+  width: 22px;
+  height: 22px;
+  border: 0;
+  border-radius: 50%;
+  background: rgba(18, 19, 22, 0.72);
+  color: #ffffff;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+}
+
+.ym-grp-poll-builder {
+  margin-top: 0.65rem;
+  padding: 0.75rem;
+  border-radius: var(--yamna-radius-md);
+  background-color: var(--yamna-bg);
+  border: 1px solid var(--yamna-border);
+}
+
+.ym-grp-composer-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  margin-top: 0.65rem;
+}
+
+.ym-grp-opt-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.32rem 0.7rem;
+  border-radius: var(--yamna-radius-pill);
+  border: 1px solid var(--yamna-border);
+  background-color: var(--yamna-surface-subtle);
+  color: var(--yamna-text-secondary);
+  font-size: 0.78rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.ym-grp-opt-chip input {
+  display: none;
+}
+
+.ym-grp-opt-chip.active {
+  background-color: var(--yamna-primary-light);
+  border-color: var(--yamna-primary);
+  color: var(--yamna-primary);
+}
+
+.ym-grp-composer-actions {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
+  gap: 0.35rem;
+  margin-top: 0.7rem;
+  padding-top: 0.55rem;
+  border-top: 1px solid var(--yamna-border-subtle);
+}
+
+.ym-grp-action-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.42rem;
+  padding: 0.5rem 0.55rem;
+  border: 0;
+  border-radius: var(--yamna-radius-sm);
+  background: transparent;
+  color: var(--yamna-text-secondary);
+  font-size: 0.84rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background-color var(--yamna-dur-fast) var(--yamna-ease),
+    color var(--yamna-dur-fast) var(--yamna-ease);
+}
+
+.ym-grp-action-btn:hover,
+.ym-grp-action-btn.active {
+  background-color: var(--yamna-surface-subtle);
+  color: var(--yamna-primary);
+}
+
+/* Filter & Search Bar */
+.ym-grp-filter-bar {
+  padding: 0.6rem 0.85rem;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.65rem;
+}
+
+.ym-grp-sort-pills {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.ym-grp-sort-pill {
+  padding: 0.36rem 0.75rem;
+  border: 0;
+  border-radius: var(--yamna-radius-pill);
+  background: transparent;
+  color: var(--yamna-text-secondary);
+  font-size: 0.82rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.ym-grp-sort-pill:hover {
+  background-color: var(--yamna-surface-subtle);
+}
+
+.ym-grp-sort-pill.active {
+  background-color: var(--yamna-primary-light);
+  color: var(--yamna-primary);
+}
+
+.ym-grp-inline-search {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0 0.75rem;
+  height: 36px;
+  border-radius: var(--yamna-radius-pill);
+  background-color: var(--yamna-surface-subtle);
+  border: 1px solid var(--yamna-border);
+  color: var(--yamna-text-secondary);
+}
+
+.ym-grp-inline-search input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  outline: none;
+  font-size: 0.84rem;
+  color: var(--yamna-text-primary);
+}
+
+/* Group Post Card Enhancements */
+.ym-grp-post-card.is-pinned {
+  border-color: var(--yamna-primary-light);
+}
+
+.ym-grp-pinned-ribbon {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  margin-bottom: 0.55rem;
+  padding: 0.2rem 0.6rem;
+  border-radius: var(--yamna-radius-pill);
+  background-color: var(--yamna-primary-subtle);
+  color: var(--yamna-primary);
+  font-size: 0.75rem;
+  font-weight: 800;
+}
+
+.ym-grp-pending-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  padding: 0.65rem 0.85rem;
+  margin-bottom: 0.75rem;
+  border-radius: var(--yamna-radius-sm);
+  background-color: var(--yamna-accent-gold-soft);
+  color: var(--yamna-text-primary);
+  font-size: 0.84rem;
+}
+
+.ym-grp-staff-alert {
+  padding: 0.75rem 1rem;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+  background-color: var(--yamna-primary-subtle);
+  border-color: var(--yamna-primary-light);
+  color: var(--yamna-primary);
+  font-size: 0.86rem;
+  font-weight: 700;
+}
+
+.ym-grp-feed-crumb {
+  margin-bottom: 0.14rem;
+}
+
+.ym-grp-feed-group-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  font-size: 0.82rem;
+  font-weight: 800;
+  color: var(--yamna-primary);
+  text-decoration: none;
+}
+
+.ym-grp-feed-group-link:hover {
+  text-decoration: underline;
+}
+
+.ym-grp-anon-staff-note {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--yamna-text-secondary);
+}
+
+/* Interactive Group Poll Card inside Post */
+.ym-grp-poll-card {
+  margin-bottom: 0.8rem;
+  padding: 0.85rem;
+  border-radius: var(--yamna-radius-md);
+  background-color: var(--yamna-bg);
+  border: 1px solid var(--yamna-border);
+}
+
+.ym-grp-poll-head {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  margin-bottom: 0.65rem;
+  color: var(--yamna-primary);
+  font-size: 0.92rem;
+}
+
+.ym-grp-poll-head strong {
+  color: var(--yamna-text-primary);
+}
+
+.ym-grp-poll-options {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.ym-grp-poll-opt {
+  position: relative;
+  overflow: hidden;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+  padding: 0.58rem 0.8rem;
+  border-radius: 10px;
+  border: 1.5px solid var(--yamna-border);
+  background-color: var(--yamna-surface);
+  color: var(--yamna-text-primary);
+  font-size: 0.86rem;
+  font-weight: 700;
+  text-align: start;
+  cursor: pointer;
+  transition: border-color var(--yamna-dur-fast) var(--yamna-ease);
+}
+
+.ym-grp-poll-opt:hover {
+  border-color: var(--yamna-primary);
+}
+
+.ym-grp-poll-opt.voted {
+  border-color: var(--yamna-primary);
+}
+
+.ym-grp-poll-bar {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: 0;
+  background-color: var(--yamna-primary-light);
+  transition: width 260ms var(--yamna-ease);
+  z-index: 0;
+}
+
+.ym-grp-poll-opt-text,
+.ym-grp-poll-opt-meta {
+  position: relative;
+  z-index: 1;
+}
+
+.ym-grp-poll-opt-meta {
+  font-size: 0.78rem;
+  color: var(--yamna-text-secondary);
+  white-space: nowrap;
+}
+
+.ym-grp-poll-foot {
+  margin-top: 0.55rem;
+  font-size: 0.76rem;
+  color: var(--yamna-text-secondary);
+}
+
+/* ============================================================================
+ * 5. ABOUT STATS, MEMBERS, EVENTS, PRIVATE GATE & CREATE MODAL
+ * ============================================================================ */
+.ym-grp-stats-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 0.7rem;
+}
+
+.ym-grp-stat-tile {
+  padding: 0.85rem;
+  border-radius: var(--yamna-radius-md);
+  background-color: var(--yamna-surface-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+}
+
+.ym-grp-stat-tile strong {
+  font-size: 1.15rem;
+  font-weight: 900;
+  color: var(--yamna-primary);
+}
+
+.ym-grp-stat-tile span {
+  font-size: 0.78rem;
+  color: var(--yamna-text-secondary);
+}
+
+.ym-grp-member-section-title {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  margin: 0.25rem 0 0.65rem;
+  font-size: 0.9rem;
+  font-weight: 800;
+  color: var(--yamna-text-secondary);
+}
+
+.ym-grp-member-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.65rem;
+  padding: 0.55rem 0.65rem;
+  border-radius: 10px;
+  border: 1px solid var(--yamna-border-subtle);
+  background-color: var(--yamna-surface);
+}
+
+.ym-grp-event-card {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.85rem;
+  padding: 0.85rem;
+  border-radius: var(--yamna-radius-md);
+  border: 1px solid var(--yamna-border);
+  background-color: var(--yamna-surface);
+}
+
+.ym-grp-event-date {
+  width: 60px;
+  min-height: 60px;
+  border-radius: 12px;
+  background-color: var(--yamna-primary-light);
+  color: var(--yamna-primary);
+  display: grid;
+  place-items: center;
+  font-size: 0.82rem;
+  font-weight: 900;
+  text-align: center;
+  flex-shrink: 0;
+}
+
+.ym-grp-inline-form {
+  padding: 0.9rem;
+  margin-bottom: 1rem;
+  border-radius: var(--yamna-radius-md);
+  background-color: var(--yamna-bg);
+  border: 1px solid var(--yamna-border);
+}
+
+.ym-grp-private-gate {
+  padding: 2.5rem 1.5rem;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.65rem;
+}
+
+.ym-grp-private-icon {
+  width: 60px;
+  height: 60px;
+  border-radius: 50%;
+  background-color: var(--yamna-primary-light);
+  color: var(--yamna-primary);
+  display: grid;
+  place-items: center;
+}
+
+.ym-grp-private-gate h2 {
+  margin: 0;
+  font-size: 1.2rem;
+  font-weight: 800;
+}
+
+.ym-grp-private-gate p {
+  margin: 0;
+  max-width: 440px;
+  color: var(--yamna-text-secondary);
+}
+
+.ym-grp-private-desc {
+  max-width: 480px;
+  padding: 0.75rem 1rem;
+  border-radius: var(--yamna-radius-md);
+  background-color: var(--yamna-surface-subtle);
+  font-size: 0.88rem;
+  color: var(--yamna-text-primary);
+}
+
+/* Create / Edit Group Modal */
+.ym-grp-modal {
+  max-width: 560px;
+}
+
+.ym-grp-modal-body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+}
+
+.ym-grp-modal-cover {
+  position: relative;
+  height: 130px;
+  margin-bottom: 0.9rem;
+  border-radius: var(--yamna-radius-md);
+  background: linear-gradient(135deg, #6b0822 0%, var(--yamna-primary) 55%, #cf325b 100%);
+  background-size: cover;
+  background-position: center;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+}
+
+.ym-grp-modal-cover-placeholder {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.3rem;
+  color: rgba(255, 255, 255, 0.92);
+  font-size: 0.88rem;
+  font-weight: 800;
+  text-align: center;
+  padding-inline: 1rem;
+}
+
+.ym-grp-modal-cover-actions {
+  position: absolute;
+  bottom: 0.55rem;
+  inset-inline-end: 0.55rem;
+  display: flex;
+  gap: 0.35rem;
+}
+
+.ym-grp-choice-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.55rem;
+}
+
+@media (max-width: 520px) {
+  .ym-grp-choice-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.ym-grp-choice-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.55rem;
+  padding: 0.7rem;
+  border-radius: var(--yamna-radius-md);
+  border: 1.5px solid var(--yamna-border);
+  background-color: var(--yamna-surface-subtle);
+  color: var(--yamna-text-primary);
+  text-align: start;
+  cursor: pointer;
+  transition: border-color var(--yamna-dur-fast) var(--yamna-ease),
+    background-color var(--yamna-dur-fast) var(--yamna-ease);
+}
+
+.ym-grp-choice-card.active {
+  border-color: var(--yamna-primary);
+  background-color: var(--yamna-primary-subtle);
+}
+
+.ym-grp-choice-card svg {
+  margin-top: 2px;
+  color: var(--yamna-primary);
+  flex-shrink: 0;
+}
+
+.ym-grp-choice-card strong {
+  display: block;
+  font-size: 0.88rem;
+  font-weight: 800;
+}
+
+.ym-grp-choice-card span {
+  display: block;
+  font-size: 0.75rem;
+  color: var(--yamna-text-secondary);
+  line-height: 1.4;
+}
+
+.ym-grp-toggles {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  margin-top: 0.35rem;
+}

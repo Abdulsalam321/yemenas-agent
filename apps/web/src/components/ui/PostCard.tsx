@@ -3,20 +3,26 @@
 import React, { useState } from 'react';
 import { formatCompactCount, formatFullDateTime, formatRelativeTime } from '../../lib/format';
 import { Lang } from '../../lib/i18n';
+import { isPlainLeftClick, profileHref } from '../../lib/routes';
+import { shareFullVideoFile } from '../../lib/share-video';
 import {
+  AlertTriangleIcon,
   BookmarkIcon,
   ClockIcon,
+  DownloadIcon,
   EditIcon,
   GlobeIcon,
   LockIcon,
   MapPinIcon,
   MoreHorizontalIcon,
-  SendIcon,
   TrashIcon,
   UsersIcon,
   VerifiedBlueBadge,
+  XIcon,
 } from '../Icons';
+import { useReportContent } from '../../features/reports/ReportProvider';
 import { Avatar } from './Avatar';
+import { CommentCurrentUserMini, FacebookCommentsSection } from './FacebookCommentsSection';
 import { MediaAssetItem, MediaGrid } from './MediaGrid';
 import { ReactionActionBar, ReactionSummaryCluster, ReactionType } from './ReactionBar';
 
@@ -53,6 +59,9 @@ export interface PostCardData {
   canEdit: boolean;
   canDelete: boolean;
   canShare: boolean;
+  matchedTopics?: string[];
+  interestReasonAr?: string | null;
+  interestReasonEn?: string | null;
   createdAt: string;
 }
 
@@ -62,8 +71,11 @@ export interface CommentItemDto {
   parentCommentId: string | null;
   author: { id: string; username: string; fullName: string; avatarMediaId?: string | null };
   commentText: string;
+  isEdited?: boolean;
   reactionsCount: number;
+  reactionBreakdown?: Record<ReactionType, number>;
   viewerReaction: ReactionType | null;
+  canEdit?: boolean;
   canDelete: boolean;
   createdAt: string;
   replies: CommentItemDto[];
@@ -104,6 +116,7 @@ export interface PostCardProps {
   post: PostCardData;
   lang: Lang;
   token: string;
+  currentUser?: CommentCurrentUserMini | null;
   busy?: boolean;
   comments?: CommentItemDto[];
   commentsOpen?: boolean;
@@ -112,19 +125,22 @@ export interface PostCardProps {
   onReact: (postId: string, type: ReactionType) => void;
   onSaveEdit: (postId: string, bodyText: string) => Promise<void>;
   onDelete: (postId: string) => void;
+  onHide?: (postId: string) => void;
   onLoadRevisions: (postId: string) => void;
   onShare: (postId: string, caption: string) => Promise<void>;
   onToggleSave?: (postId: string, currentlySaved: boolean) => void;
   onToggleComments: (postId: string) => void;
   onAddComment: (postId: string, text: string, parentCommentId?: string) => Promise<void>;
+  onEditComment?: (postId: string, commentId: string, text: string) => Promise<void>;
   onDeleteComment: (postId: string, commentId: string) => void;
-  onReactComment: (postId: string, commentId: string) => void;
+  onReactComment: (postId: string, commentId: string, reactionType?: ReactionType) => void;
 }
 
 export function PostCard({
   post,
   lang,
   token,
+  currentUser = null,
   busy = false,
   comments = [],
   commentsOpen = false,
@@ -133,28 +149,62 @@ export function PostCard({
   onReact,
   onSaveEdit,
   onDelete,
+  onHide,
   onLoadRevisions,
   onShare,
   onToggleSave,
   onToggleComments,
   onAddComment,
+  onEditComment,
   onDeleteComment,
   onReactComment,
 }: PostCardProps) {
   const ar = lang === 'ar';
+  const { currentUserId, openReport } = useReportContent();
   const [menuOpen, setMenuOpen] = useState(false);
   const [editing, setEditing] = useState(false);
   const [editDraft, setEditDraft] = useState(post.bodyText ?? '');
   const [sharing, setSharing] = useState(false);
   const [shareCaption, setShareCaption] = useState('');
-  const [commentText, setCommentText] = useState('');
-  const [replyTarget, setReplyTarget] = useState<{ id: string; authorName: string } | null>(null);
+  const [sharingVideoFile, setSharingVideoFile] = useState(false);
+  const [bodyExpanded, setBodyExpanded] = useState(false);
 
-  const hasMenu = post.canEdit || post.canDelete || Boolean(onToggleSave);
+  const rawBody = post.bodyText ?? '';
+  const bodyLines = rawBody.split('\n');
+  const shouldTruncateBody = !bodyExpanded && (rawBody.length > 280 || bodyLines.length > 5);
+  const displayedBody = shouldTruncateBody
+    ? (bodyLines.length > 5 ? bodyLines.slice(0, 4).join('\n') : rawBody.slice(0, 280).trimEnd()) + '…'
+    : rawBody;
+
+  const isOwnPost = Boolean(currentUserId && post.author.id === currentUserId);
+  const canReportPost = Boolean(currentUserId && !isOwnPost);
+  const hasMenu = post.canEdit || post.canDelete || Boolean(onToggleSave) || canReportPost;
 
   const submitEdit = async () => {
     await onSaveEdit(post.id, editDraft);
     setEditing(false);
+  };
+
+  const primaryVideo =
+    post.media.find((m) => m.mediaType === 'video') ??
+    post.sharedPost?.media?.find((m) => m.mediaType === 'video') ??
+    null;
+
+  const submitShareVideoFile = async () => {
+    if (!primaryVideo || sharingVideoFile) return;
+    setSharingVideoFile(true);
+    try {
+      await shareFullVideoFile({
+        mediaId: primaryVideo.id,
+        token,
+        title: ar ? `فيديو من ${post.author.fullName}` : `Video by ${post.author.fullName}`,
+        text: post.bodyText?.slice(0, 140) || undefined,
+      });
+    } catch {
+      // Ignore user cancel/network errors cleanly
+    } finally {
+      setSharingVideoFile(false);
+    }
   };
 
   const submitShare = async () => {
@@ -163,35 +213,37 @@ export function PostCard({
     setSharing(false);
   };
 
-  const submitComment = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!commentText.trim()) return;
-    await onAddComment(post.id, commentText.trim(), replyTarget?.id);
-    setCommentText('');
-    setReplyTarget(null);
-  };
-
   return (
     <article className="post-card">
       {/* Header: Author Identity + Natural Relative Timestamp + Contextual Menu */}
       <header className="post-header">
         <div className="post-author-row">
-          <button
-            type="button"
+          <a
+            href={profileHref(post.author.username)}
             className="ds-author-trigger"
-            onClick={() => onInspectAuthor?.(post.author.username)}
+            aria-label={ar ? `الملف الشخصي لـ ${post.author.fullName}` : `${post.author.fullName}'s profile`}
+            onClick={(e) => {
+              if (!isPlainLeftClick(e)) return;
+              e.preventDefault();
+              onInspectAuthor?.(post.author.username);
+            }}
           >
             <Avatar name={post.author.fullName} mediaId={post.author.avatarMediaId} token={token} size="md" />
-          </button>
+          </a>
           <div style={{ minWidth: 0 }}>
             <div className="row-inline" style={{ gap: '0.32rem', flexWrap: 'wrap' }}>
-              <button
-                type="button"
+              <a
+                href={profileHref(post.author.username)}
                 className="ds-author-name-btn"
-                onClick={() => onInspectAuthor?.(post.author.username)}
+                dir="auto"
+                onClick={(e) => {
+                  if (!isPlainLeftClick(e)) return;
+                  e.preventDefault();
+                  onInspectAuthor?.(post.author.username);
+                }}
               >
                 {post.author.fullName}
-              </button>
+              </a>
               <VerifiedBlueBadge size={15} />
               {post.feelingTag && (
                 <span style={{ fontSize: '0.82rem', color: 'var(--yamna-text-secondary)' }}>
@@ -234,89 +286,128 @@ export function PostCard({
           </div>
         </div>
 
-        {/* Clean Contextual ••• Menu */}
-        {hasMenu && (
-          <div className="fb-popover-anchor">
-            <button
-              type="button"
-              className="ds-icon-ghost-btn"
-              aria-label={ar ? 'خيارات المنشور' : 'Post options'}
-              aria-expanded={menuOpen}
-              onClick={() => setMenuOpen((v) => !v)}
-            >
-              <MoreHorizontalIcon size={18} />
-            </button>
+        {/* Facebook Comet Header Actions: ••• Menu + × Hide Post */}
+        {(hasMenu || onHide) && (
+          <div className="fb-post-header-actions">
+            {hasMenu && (
+              <div className="fb-popover-anchor">
+                <button
+                  type="button"
+                  className="ds-icon-ghost-btn"
+                  aria-label={ar ? 'خيارات المنشور' : 'Post options'}
+                  aria-expanded={menuOpen}
+                  onClick={() => setMenuOpen((v) => !v)}
+                >
+                  <MoreHorizontalIcon size={18} />
+                </button>
 
-            {menuOpen && (
-              <div className="ds-context-menu" role="menu">
-                {onToggleSave && (
-                  <button
-                    type="button"
-                    role="menuitem"
-                    className="ds-context-item"
-                    disabled={busy}
-                    onClick={() => {
-                      setMenuOpen(false);
-                      onToggleSave(post.id, Boolean(post.isSaved));
-                    }}
-                  >
-                    <BookmarkIcon size={15} filled={Boolean(post.isSaved)} />
-                    <span>
-                      {post.isSaved
-                        ? ar
-                          ? 'إزالة من المحفوظات'
-                          : 'Remove from Saved'
-                        : ar
-                          ? 'حفظ المنشور'
-                          : 'Save Post'}
-                    </span>
-                  </button>
-                )}
-                {post.canEdit && (
-                  <button
-                    type="button"
-                    role="menuitem"
-                    className="ds-context-item"
-                    onClick={() => {
-                      setMenuOpen(false);
-                      setEditDraft(post.bodyText ?? '');
-                      setEditing(true);
-                    }}
-                  >
-                    <EditIcon size={15} />
-                    <span>{ar ? 'تعديل المنشور' : 'Edit Post'}</span>
-                  </button>
-                )}
-                {post.isEdited && post.canEdit && (
-                  <button
-                    type="button"
-                    role="menuitem"
-                    className="ds-context-item"
-                    onClick={() => {
-                      setMenuOpen(false);
-                      onLoadRevisions(post.id);
-                    }}
-                  >
-                    <ClockIcon size={15} />
-                    <span>{ar ? 'عرض سجل التعديلات' : 'View Edit History'}</span>
-                  </button>
-                )}
-                {post.canDelete && (
-                  <button
-                    type="button"
-                    role="menuitem"
-                    className="ds-context-item danger"
-                    disabled={busy}
-                    onClick={() => {
-                      setMenuOpen(false);
-                      onDelete(post.id);
-                    }}
-                  >
-                    <TrashIcon size={15} />
-                    <span>{ar ? 'حذف المنشور' : 'Delete Post'}</span>
-                  </button>
+                {menuOpen && (
+                  <div className="ds-context-menu" role="menu">
+                    {onToggleSave && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="ds-context-item"
+                        disabled={busy}
+                        onClick={() => {
+                          setMenuOpen(false);
+                          onToggleSave(post.id, Boolean(post.isSaved));
+                        }}
+                      >
+                        <BookmarkIcon size={15} filled={Boolean(post.isSaved)} />
+                        <span>
+                          {post.isSaved
+                            ? ar
+                              ? 'إزالة من المحفوظات'
+                              : 'Remove from Saved'
+                            : ar
+                              ? 'حفظ المنشور'
+                              : 'Save Post'}
+                        </span>
+                      </button>
+                    )}
+                    {post.canEdit && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="ds-context-item"
+                        onClick={() => {
+                          setMenuOpen(false);
+                          setEditDraft(post.bodyText ?? '');
+                          setEditing(true);
+                        }}
+                      >
+                        <EditIcon size={15} />
+                        <span>{ar ? 'تعديل المنشور' : 'Edit Post'}</span>
+                      </button>
+                    )}
+                    {post.isEdited && post.canEdit && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="ds-context-item"
+                        onClick={() => {
+                          setMenuOpen(false);
+                          onLoadRevisions(post.id);
+                        }}
+                      >
+                        <ClockIcon size={15} />
+                        <span>{ar ? 'عرض سجل التعديلات' : 'View Edit History'}</span>
+                      </button>
+                    )}
+                    {canReportPost && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="ds-context-item danger"
+                        data-report-post-btn="true"
+                        disabled={busy}
+                        onClick={() => {
+                          setMenuOpen(false);
+                          openReport({
+                            targetType: 'post',
+                            targetId: post.id,
+                            targetOwnerId: post.author.id,
+                            targetOwnerName: post.author.fullName,
+                            targetOwnerUsername: post.author.username,
+                            targetPreview: post.bodyText ?? (ar ? 'منشور وسائط' : 'Media post'),
+                          });
+                        }}
+                      >
+                        <AlertTriangleIcon size={15} />
+                        <span>{ar ? 'إبلاغ عن المنشور' : 'Report Post'}</span>
+                      </button>
+                    )}
+                    {post.canDelete && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="ds-context-item danger"
+                        disabled={busy}
+                        onClick={() => {
+                          setMenuOpen(false);
+                          onDelete(post.id);
+                        }}
+                      >
+                        <TrashIcon size={15} />
+                        <span>{ar ? 'حذف المنشور' : 'Delete Post'}</span>
+                      </button>
+                    )}
+                  </div>
                 )}
               </div>
+            )}
+
+            {onHide && (
+              <button
+                type="button"
+                className="ds-icon-ghost-btn"
+                aria-label={ar ? 'إخفاء المنشور' : 'Hide post'}
+                title={ar ? 'إخفاء المنشور' : 'Hide post'}
+                onClick={() => onHide(post.id)}
+              >
+                <XIcon size={18} />
+              </button>
             )}
           </div>
         )}
@@ -327,6 +418,7 @@ export function PostCard({
         <div className="ds-inline-box">
           <textarea
             className="input"
+            dir="auto"
             rows={3}
             value={editDraft}
             onChange={(e) => setEditDraft(e.target.value)}
@@ -342,15 +434,29 @@ export function PostCard({
         </div>
       ) : (
         post.bodyText && (
-          <p className={`post-body ${post.media.length === 0 && !post.sharedPost && post.bodyText.length <= 110 ? 'is-short' : ''}`}>
-            {post.bodyText}
-          </p>
+          <div className="ds-post-body-wrap">
+            <p
+              dir="auto"
+              className={`post-body ${post.media.length === 0 && !post.sharedPost && post.bodyText.length <= 110 ? 'is-short' : ''}`}
+            >
+              {displayedBody}
+            </p>
+            {(shouldTruncateBody || (bodyExpanded && (rawBody.length > 280 || bodyLines.length > 5))) && (
+              <button
+                type="button"
+                className="ds-see-more-btn"
+                onClick={() => setBodyExpanded((v) => !v)}
+              >
+                {bodyExpanded ? (ar ? 'عرض أقل' : 'See less') : (ar ? 'عرض المزيد' : 'See more')}
+              </button>
+            )}
+          </div>
         )
       )}
 
-      {/* Adaptive Media Grid + Lightbox */}
+      {/* Adaptive Media Grid + Lightbox (Facebook Full-Bleed Edge-to-Edge) */}
       {post.media.length > 0 && (
-        <div style={{ marginBottom: '0.75rem' }}>
+        <div className="fb-post-media-bleed">
           <MediaGrid media={post.media} token={token} lang={lang} />
         </div>
       )}
@@ -392,7 +498,7 @@ export function PostCard({
                 </div>
               </div>
               {post.sharedPost.bodyText && (
-                <p style={{ margin: '0.2rem 0 0.45rem', whiteSpace: 'pre-wrap', fontSize: '0.92rem' }}>
+                <p dir="auto" style={{ margin: '0.2rem 0 0.45rem', whiteSpace: 'pre-wrap', fontSize: '0.92rem' }}>
                   {post.sharedPost.bodyText}
                 </p>
               )}
@@ -464,150 +570,65 @@ export function PostCard({
       {/* Inline Share Composer */}
       {sharing && (
         <div className="ds-inline-box" style={{ marginTop: '0.75rem' }}>
-          <div className="row-inline">
+          <div className="row-inline" style={{ flexWrap: 'wrap', gap: '0.45rem' }}>
             <input
               className="input"
-              style={{ flex: 1 }}
+              style={{ flex: '1 1 200px' }}
+              dir={shareCaption ? 'auto' : undefined}
               placeholder={ar ? 'أضف تعليقًا اختياريًا مع إعادة النشر...' : 'Say something about this post...'}
               value={shareCaption}
               onChange={(e) => setShareCaption(e.target.value)}
             />
             <button type="button" className="btn btn-primary btn-sm" disabled={busy} onClick={() => void submitShare()}>
-              {ar ? 'مشاركة الآن' : 'Share Now'}
+              {primaryVideo
+                ? ar
+                  ? 'مشاركة الفيديو في موجزي'
+                  : 'Share Video to Feed'
+                : ar
+                  ? 'مشاركة الآن'
+                  : 'Share Now'}
             </button>
+            {primaryVideo && (
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                disabled={busy || sharingVideoFile}
+                onClick={() => void submitShareVideoFile()}
+              >
+                <DownloadIcon size={14} />
+                <span>
+                  {sharingVideoFile
+                    ? ar
+                      ? 'جاري التجهيز...'
+                      : 'Preparing...'
+                    : ar
+                      ? 'مشاركة ملف الفيديو'
+                      : 'Share Video File'}
+                </span>
+              </button>
+            )}
           </div>
         </div>
       )}
 
-      {/* Expandable Nested Comments Section */}
-      {commentsOpen && (
-        <div className="ds-comments-drawer">
-          {comments.length === 0 ? (
-            <p style={{ margin: '0 0 0.65rem', fontSize: '0.84rem', color: 'var(--yamna-text-secondary)' }}>
-              {ar ? 'كن أول من يعلّق على هذا المنشور.' : 'Be the first to comment on this post.'}
-            </p>
-          ) : (
-            <div className="stack" style={{ gap: '0.65rem', marginBottom: '0.75rem' }}>
-              {comments.map((c) => (
-                <div key={c.id}>
-                  <div className="ds-comment-row">
-                    <Avatar name={c.author.fullName} mediaId={c.author.avatarMediaId} token={token} size="sm" />
-                    <div style={{ flex: 1, minWidth: 0 }}>
-                      <div className="comment-bubble">
-                        <button
-                          type="button"
-                          className="ds-author-name-btn"
-                          style={{ fontSize: '0.84rem' }}
-                          onClick={() => onInspectAuthor?.(c.author.username)}
-                        >
-                          {c.author.fullName}
-                        </button>
-                        <div style={{ fontSize: '0.9rem', marginTop: '0.1rem' }}>{c.commentText}</div>
-                      </div>
-                      <div className="ds-comment-actions">
-                        <span>{formatRelativeTime(c.createdAt, lang)}</span>
-                        <button
-                          type="button"
-                          className={`ds-text-action ${c.viewerReaction ? 'active' : ''}`}
-                          onClick={() => onReactComment(post.id, c.id)}
-                        >
-                          {ar ? 'إعجاب' : 'Like'} {c.reactionsCount > 0 ? `(${c.reactionsCount})` : ''}
-                        </button>
-                        <button
-                          type="button"
-                          className="ds-text-action"
-                          onClick={() => setReplyTarget({ id: c.id, authorName: c.author.fullName })}
-                        >
-                          {ar ? 'رد' : 'Reply'}
-                        </button>
-                        {c.canDelete && (
-                          <button
-                            type="button"
-                            className="ds-text-action danger"
-                            onClick={() => onDeleteComment(post.id, c.id)}
-                          >
-                            {ar ? 'حذف' : 'Delete'}
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-
-                  {c.replies.length > 0 && (
-                    <div className="comment-replies">
-                      {c.replies.map((rep) => (
-                        <div key={rep.id} className="ds-comment-row">
-                          <Avatar name={rep.author.fullName} mediaId={rep.author.avatarMediaId} token={token} size="xs" />
-                          <div style={{ flex: 1, minWidth: 0 }}>
-                            <div className="comment-bubble">
-                              <button
-                                type="button"
-                                className="ds-author-name-btn"
-                                style={{ fontSize: '0.82rem' }}
-                                onClick={() => onInspectAuthor?.(rep.author.username)}
-                              >
-                                {rep.author.fullName}
-                              </button>
-                              <div style={{ fontSize: '0.87rem', marginTop: '0.08rem' }}>{rep.commentText}</div>
-                            </div>
-                            <div className="ds-comment-actions">
-                              <span>{formatRelativeTime(rep.createdAt, lang)}</span>
-                              <button
-                                type="button"
-                                className={`ds-text-action ${rep.viewerReaction ? 'active' : ''}`}
-                                onClick={() => onReactComment(post.id, rep.id)}
-                              >
-                                {ar ? 'إعجاب' : 'Like'} {rep.reactionsCount > 0 ? `(${rep.reactionsCount})` : ''}
-                              </button>
-                              {rep.canDelete && (
-                                <button
-                                  type="button"
-                                  className="ds-text-action danger"
-                                  onClick={() => onDeleteComment(post.id, rep.id)}
-                                >
-                                  {ar ? 'حذف' : 'Delete'}
-                                </button>
-                              )}
-                            </div>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              ))}
-            </div>
-          )}
-
-          {replyTarget && (
-            <div className="row-inline" style={{ marginBottom: '0.45rem' }}>
-              <span className="badge badge-primary">
-                {ar ? `رد على ${replyTarget.authorName}` : `Replying to ${replyTarget.authorName}`}
-              </span>
-              <button type="button" className="btn btn-ghost btn-sm" onClick={() => setReplyTarget(null)}>
-                ×
-              </button>
-            </div>
-          )}
-
-          <form onSubmit={submitComment} className="ds-comment-input-row">
-            <input
-              className="input ds-comment-pill-input"
-              placeholder={ar ? 'اكتب تعليقًا...' : 'Write a comment...'}
-              value={commentText}
-              onChange={(e) => setCommentText(e.target.value)}
-            />
-            <button
-              type="submit"
-              className="fb-circle-btn ds-send-btn"
-              disabled={busy || !commentText.trim()}
-              aria-label={ar ? 'إرسال التعليق' : 'Send comment'}
-            >
-              <SendIcon size={16} />
-            </button>
-          </form>
-        </div>
-      )}
+      {/* Facebook Comet Comments & Threaded Replies */}
+      <FacebookCommentsSection
+        postId={post.id}
+        postAuthorId={post.author.id}
+        commentsCount={post.commentsCount}
+        comments={comments}
+        commentsOpen={commentsOpen}
+        lang={lang}
+        token={token}
+        currentUser={currentUser}
+        busy={busy}
+        onToggleComments={onToggleComments}
+        onInspectAuthor={onInspectAuthor}
+        onAddComment={onAddComment}
+        onEditComment={onEditComment}
+        onDeleteComment={onDeleteComment}
+        onReactComment={onReactComment}
+      />
     </article>
   );
 }

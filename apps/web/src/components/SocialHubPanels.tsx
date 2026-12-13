@@ -1,14 +1,16 @@
 'use client';
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import React, { useCallback, useEffect, useState } from 'react';
-import { ApiEnvelopeSuccess, apiRequest, YamnaApiError } from '../lib/api';
-import { formatRelativeTime } from '../lib/format';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { useLiveRoomSubscriptions } from '../hooks/useLiveRoomSubscriptions';
+import { InboxFilterTab } from '../features/messaging/components/ConversationList';
+import { MessagingWorkspace } from '../features/messaging/MessagingWorkspace';
+import { ConversationItem, PeerMini } from '../features/messaging/types';
+import { apiRequest, YamnaApiError } from '../lib/api';
 import { Lang } from '../lib/i18n';
 import { isAbortLikeError } from '../lib/query-client';
 import { queryKeys } from '../lib/query-keys';
-import { BookmarkIcon, CalendarIcon, CheckCircleIcon, GiftIcon, MapPinIcon, MessageCircleIcon, SendIcon, UsersIcon } from './Icons';
-import { useRealtime } from './RealtimeProvider';
+import { BookmarkIcon, CalendarIcon, CheckCircleIcon, GiftIcon, MapPinIcon, UsersIcon } from './Icons';
 import { Avatar } from './ui/Avatar';
 import { EmptyState } from './ui/EmptyState';
 import { PageHeader } from './ui/PageHeader';
@@ -16,38 +18,22 @@ import { CommentItemDto, PostCard, PostCardData, RevisionItemDto } from './ui/Po
 import { ReactionType } from './ui/ReactionBar';
 
 // ============================================================================
-// 1. DIRECT MESSAGES PANEL (REAL PostgreSQL 1:1 Inbox & Chat)
+// 1. DIRECT MESSAGES PANEL (Thin Wrapper -> features/messaging/MessagingWorkspace)
 // ============================================================================
 
-export interface PeerMini {
-  id: string;
-  username: string;
-  fullName: string;
-  avatarMediaId?: string | null;
-}
-
-export interface ConversationRow {
-  peer: PeerMini;
-  lastMessage: string;
-  lastMessageAt: string;
-  lastMessageBySelf: boolean;
-  unreadCount: number;
-}
-
-interface DirectMessageRow {
-  id: string;
-  senderUserId: string;
-  recipientUserId: string;
-  bodyText: string;
-  readAt: string | null;
-  createdAt: string;
-}
+export type { PeerMini };
+export type ConversationRow = ConversationItem;
 
 export function MessagesPanel({
   lang,
   token,
   currentUserId,
   initialPeer,
+  initialPeerId,
+  initialFolder,
+  onActivePeerChange,
+  onMobileChatOpenChange,
+  onInspectProfile,
   onUnreadChanged,
   onFeedback,
 }: {
@@ -55,278 +41,28 @@ export function MessagesPanel({
   token: string;
   currentUserId: string;
   initialPeer?: PeerMini | null;
+  initialPeerId?: string | null;
+  initialFolder?: InboxFilterTab;
+  onActivePeerChange?: (peer: PeerMini | null) => void;
+  onMobileChatOpenChange?: (isOpen: boolean) => void;
+  onInspectProfile?: (username: string) => void;
   onUnreadChanged?: (count: number) => void;
   onFeedback: (type: 'success' | 'error', msg: string) => void;
 }) {
-  const ar = lang === 'ar';
-  const queryClient = useQueryClient();
-  const { typingPeers, emitTyping, isUserOnline } = useRealtime();
-  const [activePeer, setActivePeer] = useState<PeerMini | null>(initialPeer ?? null);
-  const [draft, setDraft] = useState('');
-
-  const handleErr = useCallback(
-    (err: unknown) => {
-      if (isAbortLikeError(err)) return;
-      if (err instanceof YamnaApiError) onFeedback('error', `[${err.code}] ${err.localized(lang)}`);
-      else if (err instanceof Error) onFeedback('error', err.message);
-    },
-    [lang, onFeedback],
-  );
-
-  // Shares queryKeys.messages.conversations() directly with topbar counter in page.tsx (0 duplicate fetch)
-  const conversationsQuery = useQuery<ApiEnvelopeSuccess<ConversationRow[]>>({
-    queryKey: queryKeys.messages.conversations(),
-    enabled: Boolean(token),
-    queryFn: ({ signal }) =>
-      apiRequest<ConversationRow[]>('/messages/conversations', { token, lang, signal }),
-  });
-
-  // Cached independently with 60s staleTime so thread switches / sends NEVER refetch /profiles?limit=15
-  const directoryQuery = useQuery<PeerMini[]>({
-    queryKey: queryKeys.profiles.directory(15),
-    enabled: Boolean(token),
-    staleTime: 60_000,
-    queryFn: async ({ signal }) => {
-      const res = await apiRequest<PeerMini[]>('/profiles?limit=15', { token, lang, signal });
-      return res.data;
-    },
-  });
-
-  const activePeerId = activePeer?.id ?? null;
-
-  const threadQuery = useQuery<DirectMessageRow[]>({
-    queryKey: queryKeys.messages.thread(activePeerId ?? '__none__'),
-    enabled: Boolean(token && activePeerId),
-    staleTime: 10_000,
-    queryFn: async ({ signal }) => {
-      const res = await apiRequest<DirectMessageRow[]>(`/messages/${activePeerId}`, {
-        token,
-        lang,
-        signal,
-      });
-      // Backend getThread auto-marks incoming messages as read -> refresh conversations counter once if unread existed
-      const cachedConvs = queryClient.getQueryData<ApiEnvelopeSuccess<ConversationRow[]>>(
-        queryKeys.messages.conversations(),
-      );
-      const activeConv = cachedConvs?.data.find((c) => c.peer.id === activePeerId);
-      if (activeConv && activeConv.unreadCount > 0) {
-        void queryClient.invalidateQueries({ queryKey: queryKeys.messages.conversations() });
-      }
-      return res.data;
-    },
-  });
-
-  useEffect(() => {
-    if (conversationsQuery.error) handleErr(conversationsQuery.error);
-  }, [conversationsQuery.error, handleErr]);
-
-  useEffect(() => {
-    if (threadQuery.error) handleErr(threadQuery.error);
-  }, [threadQuery.error, handleErr]);
-
-  useEffect(() => {
-    if (onUnreadChanged && conversationsQuery.data) {
-      onUnreadChanged(conversationsQuery.data.meta.unreadCount ?? 0);
-    }
-  }, [conversationsQuery.data, onUnreadChanged]);
-
-  useEffect(() => {
-    if (initialPeer) {
-      setActivePeer(initialPeer);
-    }
-  }, [initialPeer]);
-
-  useEffect(() => {
-    const peerId = activePeerId;
-    return () => {
-      if (peerId) {
-        emitTyping(peerId, false);
-      }
-    };
-  }, [activePeerId, emitTyping]);
-
-  const sendMessageMutation = useMutation({
-    mutationFn: ({ peerId, bodyText }: { peerId: string; bodyText: string }) =>
-      apiRequest<DirectMessageRow>(`/messages/${peerId}`, {
-        method: 'POST',
-        token,
-        lang,
-        body: { bodyText },
-      }),
-    onSuccess: (res, vars) => {
-      queryClient.setQueryData<DirectMessageRow[]>(
-        queryKeys.messages.thread(vars.peerId),
-        (prev) => {
-          if (!prev) return [res.data];
-          return prev.some((m) => m.id === res.data.id) ? prev : [...prev, res.data];
-        },
-      );
-      emitTyping(vars.peerId, false);
-      setDraft('');
-      void queryClient.invalidateQueries({ queryKey: queryKeys.messages.conversations() });
-    },
-    onError: (err) => {
-      handleErr(err);
-    },
-  });
-
-  const conversations = conversationsQuery.data?.data ?? [];
-  const directory = directoryQuery.data ?? [];
-  const messages = threadQuery.data ?? [];
-  const busy = sendMessageMutation.isPending;
-
-  const openThread = (peer: PeerMini) => {
-    setActivePeer(peer);
-    if (peer.id === activePeerId) {
-      void queryClient.invalidateQueries({ queryKey: queryKeys.messages.thread(peer.id) });
-    }
-  };
-
-  const onSend = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!activePeer || !draft.trim() || busy) return;
-    await sendMessageMutation
-      .mutateAsync({ peerId: activePeer.id, bodyText: draft.trim() })
-      .catch(() => undefined);
-  };
-
   return (
-    <div className="stack">
-      <PageHeader
-        icon={<MessageCircleIcon size={20} />}
-        title={ar ? 'الرسائل والمحادثات المباشرة' : 'Direct Messages'}
-        subtitle={ar ? 'مراسلات خاصة محمية بضوابط الخصوصية والحظر الثنائي.' : 'Private 1:1 conversations protected by privacy & bilateral blocks.'}
-      />
-      <div className="split-sidebar-layout">
-      <aside className="stack">
-        <section className="card">
-          <h2>
-            <MessageCircleIcon size={19} />
-            <span>{ar ? 'المحادثات والرسائل' : 'Messages'}</span>
-          </h2>
-
-          {conversations.length === 0 ? (
-            <p className="ds-rail-empty">{ar ? 'لا توجد محادثات بعد. اختر عضوًا أدناه لبدء المراسلة.' : 'No conversations yet. Start one below.'}</p>
-          ) : (
-            <div className="stack" style={{ gap: '0.45rem' }}>
-              {conversations.map((c) => (
-                <button
-                  key={c.peer.id}
-                  type="button"
-                  className={`fb-notif-item ${activePeer?.id === c.peer.id ? 'unread' : ''}`}
-                  onClick={() => openThread(c.peer)}
-                >
-                  <Avatar name={c.peer.fullName} mediaId={c.peer.avatarMediaId} token={token} size="md" online={isUserOnline(c.peer.id)} />
-                  <div style={{ flex: 1, minWidth: 0 }}>
-                    <div className="row-inline" style={{ justifyContent: 'space-between' }}>
-                      <strong style={{ fontSize: '0.9rem' }}>{c.peer.fullName}</strong>
-                      <span style={{ fontSize: '0.72rem', color: 'var(--yamna-text-secondary)' }}>
-                        {formatRelativeTime(c.lastMessageAt, lang)}
-                      </span>
-                    </div>
-                    <div style={{ fontSize: '0.8rem', color: 'var(--yamna-text-secondary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                      {c.lastMessageBySelf ? (ar ? 'أنت: ' : 'You: ') : ''}
-                      {c.lastMessage}
-                    </div>
-                  </div>
-                  {c.unreadCount > 0 && <span className="badge badge-primary">{c.unreadCount}</span>}
-                </button>
-              ))}
-            </div>
-          )}
-
-          <hr className="divider" />
-
-          <h3>{ar ? 'بدء محادثة جديدة' : 'Start New Chat'}</h3>
-          <div className="stack" style={{ gap: '0.4rem' }}>
-            {directory.map((u) => (
-              <button key={u.id} type="button" className="rail-link" onClick={() => openThread(u)}>
-                <Avatar name={u.fullName} mediaId={u.avatarMediaId} token={token} size="sm" online={isUserOnline(u.id)} />
-                <div style={{ minWidth: 0 }}>
-                  <div className="ds-rail-name" style={{ fontSize: '0.86rem' }}>{u.fullName}</div>
-                  <div className="ds-rail-sub mono">@{u.username}</div>
-                </div>
-              </button>
-            ))}
-          </div>
-        </section>
-      </aside>
-
-      <section className="card hm-chat-card">
-        {!activePeer ? (
-          <EmptyState
-            icon={<MessageCircleIcon size={28} />}
-            title={ar ? 'اختر محادثة للبدء' : 'Select a Conversation'}
-            description={ar ? 'تُحمى جميع الرسائل الخاصة بضوابط الخصوصية والحظر الثنائي في الخادم.' : 'All direct messages respect server-side privacy & bilateral blocks.'}
-          />
-        ) : (
-          <>
-            <header className="hm-chat-header">
-              <div className="post-author-row">
-                <Avatar name={activePeer.fullName} mediaId={activePeer.avatarMediaId} token={token} size="md" online={isUserOnline(activePeer.id)} />
-                <div>
-                  <div className="post-author-name">{activePeer.fullName}</div>
-                  <div
-                    className={typingPeers[activePeer.id] ? undefined : 'mono'}
-                    style={{
-                      fontSize: '0.76rem',
-                      color: typingPeers[activePeer.id]
-                        ? 'var(--yamna-primary, #B20D3A)'
-                        : 'var(--yamna-text-secondary)',
-                    }}
-                  >
-                    {typingPeers[activePeer.id]
-                      ? ar
-                        ? 'يكتب الآن...'
-                        : 'Typing...'
-                      : `@${activePeer.username}`}
-                  </div>
-                </div>
-              </div>
-            </header>
-
-            <div className="hm-chat-stream">
-              {messages.length === 0 ? (
-                <p className="ds-rail-empty" style={{ textAlign: 'center', marginBlock: '2rem' }}>
-                  {ar ? `أرسل أول رسالة إلى ${activePeer.fullName}` : `Send your first message to ${activePeer.fullName}`}
-                </p>
-              ) : (
-                messages.map((m) => {
-                  const mine = m.senderUserId === currentUserId;
-                  return (
-                    <div key={m.id} className={`hm-chat-bubble-row ${mine ? 'mine' : 'theirs'}`}>
-                      <div className={`hm-chat-bubble ${mine ? 'mine' : 'theirs'}`}>
-                        <div>{m.bodyText}</div>
-                        <span className="hm-chat-time">{formatRelativeTime(m.createdAt, lang)}</span>
-                      </div>
-                    </div>
-                  );
-                })
-              )}
-            </div>
-
-            <form onSubmit={onSend} className="ds-comment-input-row" style={{ marginTop: '0.75rem' }}>
-              <input
-                className="input ds-comment-pill-input"
-                placeholder={ar ? 'اكتب رسالتك هنا...' : 'Write a message...'}
-                value={draft}
-                onChange={(e) => {
-                  const nextVal = e.target.value;
-                  setDraft(nextVal);
-                  if (activePeer) {
-                    emitTyping(activePeer.id, nextVal.trim().length > 0);
-                  }
-                }}
-              />
-              <button type="submit" className="fb-circle-btn ds-send-btn" disabled={busy || !draft.trim()}>
-                <SendIcon size={16} />
-              </button>
-            </form>
-          </>
-        )}
-      </section>
-    </div>
-    </div>
+    <MessagingWorkspace
+      lang={lang}
+      token={token}
+      currentUserId={currentUserId}
+      initialPeer={initialPeer}
+      initialPeerId={initialPeerId}
+      initialFolder={initialFolder}
+      onActivePeerChange={onActivePeerChange}
+      onMobileChatOpenChange={onMobileChatOpenChange}
+      onInspectProfile={onInspectProfile}
+      onUnreadChanged={onUnreadChanged}
+      onFeedback={onFeedback}
+    />
   );
 }
 
@@ -476,123 +212,123 @@ export function EventsPanel({
         }
       />
       <div className="split-sidebar-layout">
-      <aside className="stack">
-        <section className="card">
-          <h2>
-            {categoryFilter === 'occasion' ? <GiftIcon size={19} /> : <CalendarIcon size={19} />}
-            <span>{categoryFilter === 'occasion' ? (ar ? 'إضافة مناسبة مجتمعية' : 'Add Occasion') : ar ? 'إنشاء فعالية جديدة' : 'Create Event'}</span>
-          </h2>
-          <form onSubmit={onCreate}>
-            <div className="form-group">
-              <label>{ar ? 'العنوان' : 'Title'}</label>
-              <input
-                className="input"
-                required
-                placeholder={ar ? 'مثال: معرض الكتاب اليمني' : 'e.g. Yemeni Book Fair'}
-                value={title}
-                onChange={(e) => setTitle(e.target.value)}
-              />
-            </div>
-            <div className="form-group">
-              <label>{ar ? 'المكان / المدينة' : 'Venue / City'}</label>
-              <input
-                className="input"
-                required
-                placeholder={ar ? 'صنعاء - قاعة المعارض' : 'Sanaa Exhibition Hall'}
-                value={locationText}
-                onChange={(e) => setLocationText(e.target.value)}
-              />
-            </div>
-            <div className="form-group">
-              <label>{ar ? 'التاريخ والوقت' : 'Date & Time'}</label>
-              <input
-                className="input"
-                type="datetime-local"
-                required
-                value={startsAt}
-                onChange={(e) => setStartsAt(e.target.value)}
-              />
-            </div>
-            <div className="form-group">
-              <label>{ar ? 'التصنيف' : 'Category'}</label>
-              <select
-                className="select"
-                value={category}
-                onChange={(e) => setCategory(e.target.value as 'event' | 'occasion' | 'community')}
-              >
-                <option value="event">{ar ? 'فعالية عامة' : 'Public Event'}</option>
-                <option value="occasion">{ar ? 'مناسبة مجتمعية' : 'Community Occasion'}</option>
-                <option value="community">{ar ? 'لقاء محلي' : 'Local Meetup'}</option>
-              </select>
-            </div>
-            <div className="form-group">
-              <label>{ar ? 'التفاصيل (اختياري)' : 'Description'}</label>
-              <textarea className="input" rows={2} value={description} onChange={(e) => setDescription(e.target.value)} />
-            </div>
-            <button type="submit" className="btn btn-primary btn-block" disabled={busy}>
-              {ar ? 'نشر الفعالية' : 'Publish Event'}
-            </button>
-          </form>
-        </section>
-      </aside>
+        <aside className="stack">
+          <section className="card">
+            <h2>
+              {categoryFilter === 'occasion' ? <GiftIcon size={19} /> : <CalendarIcon size={19} />}
+              <span>{categoryFilter === 'occasion' ? (ar ? 'إضافة مناسبة مجتمعية' : 'Add Occasion') : ar ? 'إنشاء فعالية جديدة' : 'Create Event'}</span>
+            </h2>
+            <form onSubmit={onCreate}>
+              <div className="form-group">
+                <label>{ar ? 'العنوان' : 'Title'}</label>
+                <input
+                  className="input"
+                  required
+                  placeholder={ar ? 'مثال: معرض الكتاب اليمني' : 'e.g. Yemeni Book Fair'}
+                  value={title}
+                  onChange={(e) => setTitle(e.target.value)}
+                />
+              </div>
+              <div className="form-group">
+                <label>{ar ? 'المكان / المدينة' : 'Venue / City'}</label>
+                <input
+                  className="input"
+                  required
+                  placeholder={ar ? 'صنعاء - قاعة المعارض' : 'Sanaa Exhibition Hall'}
+                  value={locationText}
+                  onChange={(e) => setLocationText(e.target.value)}
+                />
+              </div>
+              <div className="form-group">
+                <label>{ar ? 'التاريخ والوقت' : 'Date & Time'}</label>
+                <input
+                  className="input"
+                  type="datetime-local"
+                  required
+                  value={startsAt}
+                  onChange={(e) => setStartsAt(e.target.value)}
+                />
+              </div>
+              <div className="form-group">
+                <label>{ar ? 'التصنيف' : 'Category'}</label>
+                <select
+                  className="select"
+                  value={category}
+                  onChange={(e) => setCategory(e.target.value as 'event' | 'occasion' | 'community')}
+                >
+                  <option value="event">{ar ? 'فعالية عامة' : 'Public Event'}</option>
+                  <option value="occasion">{ar ? 'مناسبة مجتمعية' : 'Community Occasion'}</option>
+                  <option value="community">{ar ? 'لقاء محلي' : 'Local Meetup'}</option>
+                </select>
+              </div>
+              <div className="form-group">
+                <label>{ar ? 'التفاصيل (اختياري)' : 'Description'}</label>
+                <textarea className="input" rows={2} value={description} onChange={(e) => setDescription(e.target.value)} />
+              </div>
+              <button type="submit" className="btn btn-primary btn-block" disabled={busy}>
+                {ar ? 'نشر الفعالية' : 'Publish Event'}
+              </button>
+            </form>
+          </section>
+        </aside>
 
-      <section className="stack">
-        {events.length === 0 ? (
-          <EmptyState
-            icon={categoryFilter === 'occasion' ? <GiftIcon size={28} /> : <CalendarIcon size={28} />}
-            title={ar ? 'لا توجد فعاليات قادمة بعد' : 'No Upcoming Events Yet'}
-            description={ar ? 'أنشئ أول فعالية أو مناسبة لمجتمعك من النموذج الجانبي.' : 'Create the first community event from the sidebar.'}
-          />
-        ) : (
-          events.map((ev) => {
-            const dm = formatEventDayMonth(ev.startsAt, lang);
-            return (
-              <article key={ev.id} className="card">
-                <div className="row-inline" style={{ alignItems: 'flex-start', justifyContent: 'space-between' }}>
-                  <div style={{ display: 'flex', gap: '0.85rem', alignItems: 'flex-start' }}>
-                    <div className="hm-date-box">
-                      <span className="hm-date-day">{dm.day}</span>
-                      <span className="hm-date-month">{dm.month}</span>
-                    </div>
-                    <div>
-                      <h3 style={{ margin: '0 0 0.25rem', fontSize: '1.05rem' }}>{ev.title}</h3>
-                      <div className="post-meta" style={{ marginBottom: '0.35rem' }}>
-                        <MapPinIcon size={13} />
-                        <span>{ev.locationText}</span>
-                        <span>·</span>
-                        <UsersIcon size={13} />
-                        <span>{ar ? `${ev.attendeesCount} مشارك` : `${ev.attendeesCount} going`}</span>
+        <section className="stack">
+          {events.length === 0 ? (
+            <EmptyState
+              icon={categoryFilter === 'occasion' ? <GiftIcon size={28} /> : <CalendarIcon size={28} />}
+              title={ar ? 'لا توجد فعاليات قادمة بعد' : 'No Upcoming Events Yet'}
+              description={ar ? 'أنشئ أول فعالية أو مناسبة لمجتمعك من النموذج الجانبي.' : 'Create the first community event from the sidebar.'}
+            />
+          ) : (
+            events.map((ev) => {
+              const dm = formatEventDayMonth(ev.startsAt, lang);
+              return (
+                <article key={ev.id} className="card">
+                  <div className="row-inline" style={{ alignItems: 'flex-start', justifyContent: 'space-between' }}>
+                    <div style={{ display: 'flex', gap: '0.85rem', alignItems: 'flex-start' }}>
+                      <div className="hm-date-box">
+                        <span className="hm-date-day">{dm.day}</span>
+                        <span className="hm-date-month">{dm.month}</span>
                       </div>
-                      {ev.description && <p style={{ margin: 0, fontSize: '0.88rem', color: 'var(--yamna-text-secondary)' }}>{ev.description}</p>}
+                      <div>
+                        <h3 style={{ margin: '0 0 0.25rem', fontSize: '1.05rem' }}>{ev.title}</h3>
+                        <div className="post-meta" style={{ marginBottom: '0.35rem' }}>
+                          <MapPinIcon size={13} />
+                          <span>{ev.locationText}</span>
+                          <span>·</span>
+                          <UsersIcon size={13} />
+                          <span>{ar ? `${ev.attendeesCount} مشارك` : `${ev.attendeesCount} going`}</span>
+                        </div>
+                        {ev.description && <p style={{ margin: 0, fontSize: '0.88rem', color: 'var(--yamna-text-secondary)' }}>{ev.description}</p>}
+                      </div>
+                    </div>
+
+                    <div className="row-inline">
+                      <button
+                        type="button"
+                        className={`btn btn-sm ${ev.viewerRsvp === 'going' ? 'btn-primary' : 'btn-soft'}`}
+                        disabled={busy}
+                        onClick={() => void onRsvp(ev.id, ev.viewerRsvp === 'going' ? 'none' : 'going')}
+                      >
+                        <CheckCircleIcon size={14} />
+                        <span>{ev.viewerRsvp === 'going' ? (ar ? 'سأحضر ✓' : 'Going ✓') : ar ? 'سأحضر' : 'Going'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        className={`btn btn-sm ${ev.viewerRsvp === 'interested' ? 'btn-primary' : 'btn-secondary'}`}
+                        disabled={busy}
+                        onClick={() => void onRsvp(ev.id, ev.viewerRsvp === 'interested' ? 'none' : 'interested')}
+                      >
+                        {ev.viewerRsvp === 'interested' ? (ar ? 'مهتم ✓' : 'Interested ✓') : ar ? 'مهتم' : 'Interested'}
+                      </button>
                     </div>
                   </div>
-
-                  <div className="row-inline">
-                    <button
-                      type="button"
-                      className={`btn btn-sm ${ev.viewerRsvp === 'going' ? 'btn-primary' : 'btn-soft'}`}
-                      disabled={busy}
-                      onClick={() => void onRsvp(ev.id, ev.viewerRsvp === 'going' ? 'none' : 'going')}
-                    >
-                      <CheckCircleIcon size={14} />
-                      <span>{ev.viewerRsvp === 'going' ? (ar ? 'سأحضر ✓' : 'Going ✓') : ar ? 'سأحضر' : 'Going'}</span>
-                    </button>
-                    <button
-                      type="button"
-                      className={`btn btn-sm ${ev.viewerRsvp === 'interested' ? 'btn-primary' : 'btn-secondary'}`}
-                      disabled={busy}
-                      onClick={() => void onRsvp(ev.id, ev.viewerRsvp === 'interested' ? 'none' : 'interested')}
-                    >
-                      {ev.viewerRsvp === 'interested' ? (ar ? 'مهتم ✓' : 'Interested ✓') : ar ? 'مهتم' : 'Interested'}
-                    </button>
-                  </div>
-                </div>
-              </article>
-            );
-          })
-        )}
-      </section>
-    </div>
+                </article>
+              );
+            })
+          )}
+        </section>
+      </div>
     </div>
   );
 }
@@ -642,6 +378,8 @@ export function SavedPostsPanel({
   }, [savedPostsQuery.error, handleErr]);
 
   const posts = savedPostsQuery.data ?? [];
+  const liveSavedRooms = useMemo(() => posts.slice(0, 25).map((p) => `post:${p.id}`), [posts]);
+  useLiveRoomSubscriptions(liveSavedRooms, 25);
 
   const loadSaved = useCallback(async () => {
     await queryClient.invalidateQueries({ queryKey: queryKeys.savedPosts.list() });
@@ -740,14 +478,19 @@ export function SavedPostsPanel({
               setCommentsByPost((prev) => ({ ...prev, [pid]: res.data }));
               await loadSaved();
             }}
+            onEditComment={async (pid, cid, commentText) => {
+              await apiRequest(`/comments/${cid}`, { method: 'PATCH', token, lang, body: { commentText } });
+              const res = await apiRequest<CommentItemDto[]>(`/posts/${pid}/comments`, { token, lang });
+              setCommentsByPost((prev) => ({ ...prev, [pid]: res.data }));
+            }}
             onDeleteComment={async (pid, cid) => {
               await apiRequest(`/comments/${cid}`, { method: 'DELETE', token, lang });
               const res = await apiRequest<CommentItemDto[]>(`/posts/${pid}/comments`, { token, lang });
               setCommentsByPost((prev) => ({ ...prev, [pid]: res.data }));
               await loadSaved();
             }}
-            onReactComment={async (pid, cid) => {
-              await apiRequest('/reactions', { method: 'PUT', token, lang, body: { targetType: 'comment', targetId: cid, reactionType: 'like' } });
+            onReactComment={async (pid, cid, reactionType: ReactionType = 'like') => {
+              await apiRequest('/reactions', { method: 'PUT', token, lang, body: { targetType: 'comment', targetId: cid, reactionType } });
               const res = await apiRequest<CommentItemDto[]>(`/posts/${pid}/comments`, { token, lang });
               setCommentsByPost((prev) => ({ ...prev, [pid]: res.data }));
             }}

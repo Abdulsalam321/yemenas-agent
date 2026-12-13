@@ -2,6 +2,8 @@ export type ReelAudience = 'public' | 'followers' | 'friends' | 'only_me';
 
 export type ReelAspectRatio = '9:16' | '16:9' | '1:1' | '4:5';
 
+export type ReelReactionType = 'like' | 'love' | 'haha' | 'wow' | 'sad' | 'angry';
+
 export type ReelReportReason =
   | 'spam'
   | 'harassment'
@@ -15,6 +17,29 @@ export const REEL_DURATION_MIN_SECONDS = 1;
 export const REEL_DURATION_MAX_SECONDS = 180;
 export const REEL_MAX_FILE_BYTES = 50 * 1024 * 1024;
 export const REEL_DURATION_ERROR_AR = 'عذراً، لا يمكن أن تتجاوز مدة الريلز 3 دقائق.';
+
+export const REEL_REACTIONS_LIST: ReadonlyArray<{
+  type: ReelReactionType;
+  emoji: string;
+  ar: string;
+  en: string;
+}> = [
+  { type: 'like', emoji: '👍', ar: 'أعجبني', en: 'Like' },
+  { type: 'love', emoji: '❤️', ar: 'أحببته', en: 'Love' },
+  { type: 'haha', emoji: '😂', ar: 'أضحكني', en: 'Haha' },
+  { type: 'wow', emoji: '😮', ar: 'أدهشني', en: 'Wow' },
+  { type: 'sad', emoji: '😢', ar: 'أحزنني', en: 'Sad' },
+  { type: 'angry', emoji: '😡', ar: 'أغضبني', en: 'Angry' },
+];
+
+export const REEL_REACTION_META: Record<ReelReactionType, { emoji: string; ar: string; en: string }> = {
+  like: { emoji: '👍', ar: 'أعجبني', en: 'Like' },
+  love: { emoji: '❤️', ar: 'أحببته', en: 'Love' },
+  haha: { emoji: '😂', ar: 'أضحكني', en: 'Haha' },
+  wow: { emoji: '😮', ar: 'أدهشني', en: 'Wow' },
+  sad: { emoji: '😢', ar: 'أحزنني', en: 'Sad' },
+  angry: { emoji: '😡', ar: 'أغضبني', en: 'Angry' },
+};
 
 export interface ReelAuthorDto {
   id: string;
@@ -47,6 +72,7 @@ export interface ReelDto {
   savesCount: number;
   replaysCount: number;
   viewerHasLiked: boolean;
+  viewerReaction?: ReelReactionType | null;
   viewerHasSaved: boolean;
   canEdit: boolean;
   canDelete: boolean;
@@ -65,6 +91,12 @@ export interface ReelCommentDto {
     avatarMediaId: string | null;
   };
   commentText: string;
+  isEdited?: boolean;
+  likesCount?: number;
+  reactionBreakdown?: Record<ReelReactionType, number>;
+  viewerHasLiked?: boolean;
+  viewerReaction?: ReelReactionType | null;
+  canEdit?: boolean;
   canDelete: boolean;
   createdAt: string;
   replies: ReelCommentDto[];

@@ -355,5 +355,125 @@ describe('Release R4 — Groups, Pages, Arabic-Normalized Search, Anti-Manipulat
       .set('Authorization', `Bearer ${alice.token}`)
       .expect(200);
     expect(afterRead.body.meta.unreadCount).toBe(0);
+
+    // Facebook-grade controls: mark individual unread, filter unreadOnly & category, delete item
+    const friendNotif = afterRead.body.data.find((n: { notificationType: string }) => n.notificationType === 'friend_request');
+    expect(friendNotif).toBeDefined();
+    expect(friendNotif.payload.friendRequestStatus).toBe('pending');
+    expect(friendNotif.actor).toHaveProperty('avatarMediaId');
+
+    await request(app.getHttpServer())
+      .post(`/api/v1/notifications/${friendNotif.id}/unread`)
+      .set('Authorization', `Bearer ${alice.token}`)
+      .expect(200);
+
+    const unreadOnlyRes = await request(app.getHttpServer())
+      .get('/api/v1/notifications?unreadOnly=true&category=requests')
+      .set('Authorization', `Bearer ${alice.token}`)
+      .expect(200);
+    expect(unreadOnlyRes.body.data).toHaveLength(1);
+    expect(unreadOnlyRes.body.data[0].id).toBe(friendNotif.id);
+    expect(unreadOnlyRes.body.meta.unreadCount).toBe(1);
+
+    await request(app.getHttpServer())
+      .delete(`/api/v1/notifications/${friendNotif.id}`)
+      .set('Authorization', `Bearer ${alice.token}`)
+      .expect(200);
+
+    const afterDelete = await request(app.getHttpServer())
+      .get('/api/v1/notifications')
+      .set('Authorization', `Bearer ${alice.token}`)
+      .expect(200);
+    expect(afterDelete.body.data.some((n: { id: string }) => n.id === friendNotif.id)).toBe(false);
+  });
+
+  test('6. Facebook-grade notification hydration: mutualFriendsCount, contentSnippet & report_updated security filter', async () => {
+    const alice = await createUser('ntf2_alice', 'أليس ثراء', 'ntf2a@yamna.ye');
+    const bob = await createUser('ntf2_bob', 'بوب ثراء', 'ntf2b@yamna.ye');
+    const mutual = await createUser('ntf2_mut', 'صديق مشترك', 'ntf2m@yamna.ye');
+
+    // Make `mutual` friends with BOTH Alice and Bob
+    const req1 = await request(app.getHttpServer())
+      .post('/api/v1/friends/requests')
+      .set('Authorization', `Bearer ${mutual.token}`)
+      .send({ targetUserId: alice.id })
+      .expect(201);
+    await request(app.getHttpServer())
+      .post(`/api/v1/friends/requests/${req1.body.data.requestId}/accept`)
+      .set('Authorization', `Bearer ${alice.token}`)
+      .expect(200);
+
+    const req2 = await request(app.getHttpServer())
+      .post('/api/v1/friends/requests')
+      .set('Authorization', `Bearer ${mutual.token}`)
+      .send({ targetUserId: bob.id })
+      .expect(201);
+    await request(app.getHttpServer())
+      .post(`/api/v1/friends/requests/${req2.body.data.requestId}/accept`)
+      .set('Authorization', `Bearer ${bob.token}`)
+      .expect(200);
+
+    // Now Bob sends a friend request to Alice -> Alice should see mutualFriendsCount = 1!
+    await request(app.getHttpServer())
+      .post('/api/v1/friends/requests')
+      .set('Authorization', `Bearer ${bob.token}`)
+      .send({ targetUserId: alice.id })
+      .expect(201);
+
+    // Alice publishes a public post; Bob reacts and comments -> snippets should hydrate!
+    const postRes = await request(app.getHttpServer())
+      .post('/api/v1/posts')
+      .set('Authorization', `Bearer ${alice.token}`)
+      .send({ bodyText: 'أجمل إطلالة صباحية على صنعاء القديمة اليوم', audience: 'public' })
+      .expect(201);
+    const postId = postRes.body.data.id as string;
+
+    await request(app.getHttpServer())
+      .put('/api/v1/reactions')
+      .set('Authorization', `Bearer ${bob.token}`)
+      .send({ targetType: 'post', targetId: postId, reactionType: 'love' })
+      .expect(200);
+
+    await request(app.getHttpServer())
+      .post(`/api/v1/posts/${postId}/comments`)
+      .set('Authorization', `Bearer ${bob.token}`)
+      .send({ commentText: 'منظر خلاب فعلاً ما شاء الله!' })
+      .expect(201);
+
+    // Emit a report_updated notification -> must appear in category=security!
+    await notifService.emit({
+      recipientUserId: alice.id,
+      notificationType: 'report_updated',
+      category: 'moderation',
+      isMandatory: true,
+      payload: { reportId: '999', decision: 'resolved_removed', moderatorNote: 'تمت الإزالة بنجاح' },
+    });
+
+    const fullInbox = await request(app.getHttpServer())
+      .get('/api/v1/notifications?limit=30')
+      .set('Authorization', `Bearer ${alice.token}`)
+      .expect(200);
+
+    const items = fullInbox.body.data as Array<{ notificationType: string; actor?: { id: string } | null; payload: Record<string, unknown> }>;
+
+    const bobFrNotif = items.find((n) => n.notificationType === 'friend_request' && n.actor?.id === bob.id);
+    expect(bobFrNotif).toBeDefined();
+    expect(bobFrNotif!.payload.mutualFriendsCount).toBe(1);
+
+    const commentNotif = items.find((n) => n.notificationType === 'comment');
+    expect(commentNotif).toBeDefined();
+    expect(commentNotif!.payload.contentSnippet).toBe('منظر خلاب فعلاً ما شاء الله!');
+
+    const reactionNotif = items.find((n) => n.notificationType === 'post_reaction');
+    expect(reactionNotif).toBeDefined();
+    expect(reactionNotif!.payload.contentSnippet).toContain('صنعاء القديمة');
+
+    const secInbox = await request(app.getHttpServer())
+      .get('/api/v1/notifications?category=security')
+      .set('Authorization', `Bearer ${alice.token}`)
+      .expect(200);
+    expect(
+      (secInbox.body.data as Array<{ notificationType: string }>).some((n) => n.notificationType === 'report_updated'),
+    ).toBe(true);
   });
 });

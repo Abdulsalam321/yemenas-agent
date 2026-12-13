@@ -1,0 +1,992 @@
+/* ============================================================================
+ * YAMNA — FACEBOOK COMET NOTIFICATIONS V2
+ * Centered 680px Card · Flush Hover Rows · 56px Avatar + 28px Gradient Badge
+ * 48px Content Thumbnail · Hover Floating ••• Menu · Animated Pill Switches
+ * ============================================================================ */
+
+/* --- 0. SHARED CIRCULAR ICON BUTTON & META PILL SWITCH --- */
+.ym-ntf-circle-btn {
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  border: 0;
+  background-color: transparent;
+  color: var(--yamna-text-secondary);
+  display: inline-grid;
+  place-items: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.ym-ntf-circle-btn:hover,
+.ym-ntf-circle-btn.is-active {
+  background-color: var(--yamna-surface-subtle);
+  color: var(--yamna-text-primary);
+}
+
+.ym-ntf-circle-btn-sm {
+  width: 32px;
+  height: 32px;
+}
+
+/* Facebook / Meta Accessible Animated Pill Switch (RTL & LTR Native via inset-inline-start) */
+.ym-ntf-switch {
+  position: relative;
+  width: 44px;
+  height: 24px;
+  border-radius: 999px;
+  border: 0;
+  padding: 0;
+  background-color: #cbd5e1;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 180ms ease;
+}
+
+.ym-ntf-switch.is-on {
+  background-color: var(--yamna-primary);
+}
+
+.ym-ntf-switch:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.ym-ntf-switch:focus-visible {
+  outline: 2px solid var(--yamna-primary);
+  outline-offset: 2px;
+}
+
+.ym-ntf-switch-thumb {
+  position: absolute;
+  top: 3px;
+  inset-inline-start: 3px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background-color: #ffffff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.28);
+  transition: inset-inline-start 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.ym-ntf-switch.is-on .ym-ntf-switch-thumb {
+  inset-inline-start: calc(100% - 21px);
+}
+
+/* --- 1. COMET DROPDOWN POPOVER (Desktop Anchored + Mobile Viewport-Safe Sheet) --- */
+.ym-ntf-popover {
+  position: fixed;
+  top: calc(var(--yamna-topbar-h, 56px) + 6px);
+  inset-inline: 0.65rem;
+  width: auto;
+  max-width: calc(100vw - 1.3rem);
+  max-height: calc(100dvh - var(--yamna-topbar-h, 56px) - 78px);
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: 12px;
+  box-shadow: 0 12px 36px rgba(15, 16, 20, 0.22), 0 2px 8px rgba(15, 16, 20, 0.08);
+  z-index: 650;
+}
+
+.ym-ntf-pop-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.85rem 1rem 0.35rem;
+}
+
+.ym-ntf-pop-head h2 {
+  margin: 0;
+  font-size: 1.35rem;
+  font-weight: 800;
+  letter-spacing: -0.015em;
+  color: var(--yamna-text-primary);
+}
+
+.ym-ntf-head-menu {
+  min-width: 228px;
+  inset-inline-end: 0;
+  z-index: 60;
+}
+
+.ym-ntf-filter-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.3rem 1rem 0.6rem;
+}
+
+.ym-ntf-filter-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  flex-shrink: 0;
+}
+
+.ym-ntf-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.38rem;
+  height: 36px;
+  padding-inline: 0.9rem;
+  border-radius: var(--yamna-radius-pill);
+  border: 0;
+  background-color: transparent;
+  color: var(--yamna-text-primary);
+  font-size: 0.9rem;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.ym-ntf-pill:hover {
+  background-color: var(--yamna-surface-subtle);
+}
+
+.ym-ntf-pill.active {
+  background-color: var(--yamna-primary-light);
+  color: var(--yamna-primary);
+}
+
+.ym-ntf-pill-badge {
+  display: inline-grid;
+  place-items: center;
+  min-width: 19px;
+  height: 19px;
+  padding-inline: 0.32rem;
+  border-radius: var(--yamna-radius-pill);
+  background-color: var(--yamna-primary);
+  color: #ffffff;
+  font-size: 0.7rem;
+  font-weight: 800;
+  line-height: 1;
+}
+
+.ym-ntf-inline-link {
+  border: 0;
+  background: transparent;
+  color: var(--yamna-primary);
+  font-size: 0.84rem;
+  font-weight: 700;
+  padding: 0.25rem 0.5rem;
+  border-radius: 6px;
+  cursor: pointer;
+  font-family: inherit;
+  white-space: nowrap;
+  transition: background-color 140ms ease;
+}
+
+.ym-ntf-inline-link:hover {
+  background-color: var(--yamna-primary-light);
+}
+
+.ym-ntf-inline-link:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.ym-ntf-pop-list {
+  flex: 1;
+  overflow-y: auto;
+  padding: 0.25rem 0.5rem 0.65rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+}
+
+.ym-ntf-pop-footer {
+  padding: 0.6rem 0.85rem;
+  border-top: 1px solid var(--yamna-border-subtle);
+  background-color: var(--yamna-surface);
+}
+
+/* --- 2. TIME BUCKET HEADERS (جديد · اليوم · هذا الأسبوع · الأقدم) --- */
+.ym-ntf-group {
+  display: flex;
+  flex-direction: column;
+  gap: 0.12rem;
+}
+
+.ym-ntf-group-items {
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+}
+
+.ym-ntf-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0.28rem 0.55rem 0.2rem;
+  font-size: 0.94rem;
+  font-weight: 800;
+  color: var(--yamna-text-primary);
+}
+
+.ym-ntf-group-head-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.25rem 0.55rem 0.2rem;
+}
+
+.ym-ntf-group-heading {
+  margin: 0;
+  font-size: 1.03rem;
+  font-weight: 800;
+  color: var(--yamna-text-primary);
+}
+
+.ym-ntf-see-all-inline {
+  font-size: 0.83rem;
+  font-weight: 700;
+  color: var(--yamna-primary);
+  text-decoration: none;
+  padding: 0.15rem 0.45rem;
+  border-radius: 6px;
+}
+
+.ym-ntf-see-all-inline:hover {
+  background-color: var(--yamna-primary-light);
+}
+
+/* --- 3. FACEBOOK COMET NOTIFICATION ROW CARD --- */
+.ym-ntf-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  border-radius: 8px;
+  background-color: transparent;
+  transition: background-color 140ms ease;
+}
+
+.ym-ntf-row.is-menu-open {
+  z-index: 35;
+}
+
+.ym-ntf-row.is-unread {
+  background-color: rgba(176, 16, 56, 0.042);
+}
+
+.ym-ntf-row:hover {
+  background-color: var(--yamna-surface-subtle);
+}
+
+.ym-ntf-row.is-unread:hover {
+  background-color: rgba(176, 16, 56, 0.085);
+}
+
+.ym-ntf-row-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: flex-start;
+  gap: 0.78rem;
+  padding: 0.58rem 0.55rem;
+  text-align: start;
+  cursor: pointer;
+  outline: none;
+}
+
+.ym-ntf-row-main:focus-visible {
+  box-shadow: inset 0 0 0 2px var(--yamna-primary);
+  border-radius: 8px;
+}
+
+.ym-ntf-row.is-compact .ym-ntf-row-main {
+  padding: 0.48rem 0.48rem;
+  gap: 0.65rem;
+}
+
+/* 56px Avatar on Full Page / 48px in Compact Popover */
+.ym-ntf-avatar-wrap {
+  position: relative;
+  display: inline-flex;
+  flex-shrink: 0;
+  margin-top: 0.08rem;
+}
+
+.ym-ntf-row:not(.is-compact) .ym-ntf-avatar-wrap .avatar.lg {
+  width: 56px;
+  height: 56px;
+  font-size: 1.12rem;
+}
+
+.ym-ntf-row.is-compact .ym-ntf-avatar-wrap .avatar {
+  width: 48px;
+  height: 48px;
+  font-size: 0.96rem;
+}
+
+/* 28px Crisp Gradient Type Overlay Badge with Cutout Halo */
+.ym-ntf-type-badge {
+  position: absolute;
+  bottom: -2px;
+  inset-inline-end: -3px;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  border: 2.5px solid var(--yamna-surface);
+  color: #ffffff;
+  display: inline-grid;
+  place-items: center;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.2);
+}
+
+.ym-ntf-row.is-compact .ym-ntf-type-badge {
+  width: 23px;
+  height: 23px;
+  border-width: 2px;
+}
+
+.ym-ntf-type-emoji {
+  font-size: 0.84rem;
+  line-height: 1;
+}
+
+.ym-ntf-row.is-compact .ym-ntf-type-emoji {
+  font-size: 0.72rem;
+}
+
+.ym-ntf-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.16rem;
+}
+
+.ym-ntf-text {
+  font-size: 0.9375rem;
+  line-height: 1.38;
+  color: var(--yamna-text-primary);
+  word-break: break-word;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.ym-ntf-row.is-compact .ym-ntf-text {
+  font-size: 0.875rem;
+}
+
+.ym-ntf-text strong {
+  font-weight: 700;
+}
+
+/* Hydrated Quoted Snippet (Comment / Post / Reel / Safety Note) */
+.ym-ntf-snippet {
+  margin-top: 0.12rem;
+  padding-inline-start: 0.5rem;
+  border-inline-start: 2.5px solid var(--yamna-border);
+  font-size: 0.82rem;
+  line-height: 1.38;
+  color: var(--yamna-text-secondary);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-word;
+}
+
+.ym-ntf-mutual {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--yamna-text-secondary);
+}
+
+.ym-ntf-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.42rem;
+  margin-top: 0.04rem;
+}
+
+.ym-ntf-time {
+  font-size: 0.78rem;
+  color: var(--yamna-text-secondary);
+  font-weight: 600;
+}
+
+.ym-ntf-time.is-unread {
+  color: var(--yamna-primary);
+  font-weight: 700;
+}
+
+.ym-ntf-mandatory-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.22rem;
+  padding: 0.08rem 0.45rem;
+  border-radius: var(--yamna-radius-pill);
+  background-color: rgba(220, 38, 38, 0.11);
+  color: #dc2626;
+  font-size: 0.69rem;
+  font-weight: 800;
+}
+
+/* Optional 48x48 Content Preview Thumbnail (Photo Post / Reel Cover) */
+.ym-ntf-thumb {
+  width: 48px;
+  height: 48px;
+  border-radius: 8px;
+  overflow: hidden;
+  flex-shrink: 0;
+  align-self: center;
+  border: 1px solid var(--yamna-border-subtle);
+  background-color: var(--yamna-surface-subtle);
+}
+
+.ym-ntf-row.is-compact .ym-ntf-thumb {
+  width: 42px;
+  height: 42px;
+}
+
+.ym-ntf-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+/* Inline Friend Request Confirm / Delete Buttons (Facebook Signature) */
+.ym-ntf-inline-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.48rem;
+  margin-top: 0.42rem;
+}
+
+.ym-ntf-fr-btn {
+  min-width: 108px;
+  min-height: 36px;
+  border-radius: 8px;
+  font-weight: 700;
+  font-size: 0.88rem;
+  justify-content: center;
+}
+
+.ym-ntf-row.is-compact .ym-ntf-fr-btn {
+  min-width: 86px;
+  min-height: 32px;
+  font-size: 0.82rem;
+}
+
+.ym-ntf-resolved-note {
+  margin-top: 0.22rem;
+  font-size: 0.79rem;
+  font-weight: 700;
+  color: var(--yamna-text-secondary);
+}
+
+/* End Cluster: Hover-Revealed Floating Elevated (•••) Button + Aligned Unread Dot */
+.ym-ntf-row-end {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding-inline-end: 0.55rem;
+  flex-shrink: 0;
+}
+
+.ym-ntf-more-anchor {
+  display: inline-flex;
+  align-items: center;
+}
+
+.ym-ntf-more-btn {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  border: 1px solid var(--yamna-border-subtle);
+  background-color: var(--yamna-surface);
+  color: var(--yamna-text-secondary);
+  display: inline-grid;
+  place-items: center;
+  cursor: pointer;
+  box-shadow: 0 2px 8px rgba(15, 16, 20, 0.14);
+  transition: opacity 140ms ease, transform 140ms ease, background-color 140ms ease, color 140ms ease;
+}
+
+.ym-ntf-more-btn:hover {
+  background-color: var(--yamna-surface-subtle);
+  color: var(--yamna-text-primary);
+}
+
+/* Facebook Signature: Floating elevated ••• smoothly revealed on hover / focus / open on desktop pointer devices
+ * Positioned cleanly over the inline-end edge so rest-state rows keep maximum text width (especially in Popover!) */
+@media (hover: hover) and (pointer: fine) and (min-width: 768px) {
+  .ym-ntf-more-anchor {
+    position: absolute;
+    top: 50%;
+    inset-inline-end: 28px;
+    transform: translateY(-50%);
+    z-index: 15;
+  }
+
+  .ym-ntf-more-btn {
+    opacity: 0;
+    transform: scale(0.9);
+  }
+
+  .ym-ntf-row:hover .ym-ntf-more-btn,
+  .ym-ntf-row:focus-within .ym-ntf-more-btn,
+  .ym-ntf-row.is-menu-open .ym-ntf-more-btn,
+  .ym-ntf-more-btn:hover {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.ym-ntf-item-menu {
+  min-width: 240px;
+  max-width: min(290px, calc(100vw - 2rem));
+  inset-inline-end: 0;
+  z-index: 65;
+}
+
+.ym-ntf-dot-slot {
+  width: 14px;
+  height: 14px;
+  display: inline-grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+
+.ym-ntf-unread-dot {
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  background-color: var(--yamna-primary);
+}
+
+/* Empty & Preferences */
+.ym-ntf-empty {
+  padding: 2.25rem 1rem;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.45rem;
+  color: var(--yamna-text-secondary);
+}
+
+.ym-ntf-empty strong {
+  color: var(--yamna-text-primary);
+  font-size: 0.95rem;
+}
+
+.ym-ntf-empty span {
+  font-size: 0.82rem;
+}
+
+.ym-ntf-prefs-body {
+  padding: 0.4rem 0.9rem 1rem;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+}
+
+.ym-ntf-pref-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.56rem 0.6rem;
+  border-radius: 8px;
+  cursor: pointer;
+  font-size: 0.88rem;
+  font-weight: 600;
+  color: var(--yamna-text-primary);
+  transition: background-color 140ms ease;
+}
+
+.ym-ntf-pref-row:hover {
+  background-color: var(--yamna-surface-subtle);
+}
+
+.ym-ntf-security-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.55rem;
+  margin-top: 0.6rem;
+  padding: 0.72rem 0.85rem;
+  border-radius: 10px;
+  background-color: var(--yamna-surface-subtle);
+  color: var(--yamna-text-secondary);
+  font-size: 0.8rem;
+  line-height: 1.48;
+}
+
+.ym-ntf-security-note svg {
+  flex-shrink: 0;
+  margin-top: 0.12rem;
+  color: var(--yamna-primary);
+}
+
+/* --- 4. DEDICATED FULL /notifications PAGE (Facebook Comet Centered 680px Card) --- */
+.ym-ntf-page {
+  width: 100%;
+  max-width: 680px;
+  margin-inline: auto;
+  padding-bottom: 2.5rem;
+}
+
+.ym-ntf-page-card {
+  padding: 1rem 0.75rem 1.15rem;
+  border-radius: 12px;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08), 0 4px 18px rgba(15, 16, 20, 0.04);
+}
+
+.ym-ntf-page-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.15rem 0.55rem 0.65rem;
+}
+
+.ym-ntf-page-title-cluster {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  min-width: 0;
+}
+
+.ym-ntf-page-head h1 {
+  margin: 0;
+  font-size: 1.5rem;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  color: var(--yamna-text-primary);
+}
+
+/* Primary Filter Bar + Inline Search + Secondary Category Toggle Chips */
+.ym-ntf-page-filters {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  padding: 0 0.55rem 0.75rem;
+  border-bottom: 1px solid var(--yamna-border-subtle);
+}
+
+.ym-ntf-primary-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+}
+
+.ym-ntf-search-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex: 1 1 200px;
+  max-width: 260px;
+  min-width: 0;
+}
+
+.ym-ntf-search-icon {
+  position: absolute;
+  inset-inline-start: 0.72rem;
+  color: var(--yamna-text-secondary);
+  pointer-events: none;
+}
+
+.ym-ntf-search-input {
+  width: 100%;
+  height: 36px;
+  padding-inline-start: 2.1rem;
+  padding-inline-end: 1.85rem;
+  border-radius: var(--yamna-radius-pill);
+  border: 1px solid transparent;
+  background-color: var(--yamna-surface-subtle);
+  color: var(--yamna-text-primary);
+  font-size: 0.84rem;
+  font-family: inherit;
+  outline: none;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.ym-ntf-search-input::placeholder {
+  color: var(--yamna-text-secondary);
+}
+
+.ym-ntf-search-input:focus {
+  background-color: var(--yamna-surface);
+  border-color: var(--yamna-primary);
+}
+
+.ym-ntf-search-clear {
+  position: absolute;
+  inset-inline-end: 0.45rem;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 0;
+  background-color: var(--yamna-border-subtle);
+  color: var(--yamna-text-secondary);
+  display: inline-grid;
+  place-items: center;
+  cursor: pointer;
+}
+
+.ym-ntf-search-clear:hover {
+  color: var(--yamna-text-primary);
+}
+
+.ym-ntf-cat-chips {
+  display: flex;
+  align-items: center;
+  gap: 0.38rem;
+  overflow-x: auto;
+  scrollbar-width: none;
+  padding-bottom: 0.08rem;
+}
+
+.ym-ntf-cat-chips::-webkit-scrollbar {
+  display: none;
+}
+
+.ym-ntf-cat-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  height: 30px;
+  padding-inline: 0.72rem;
+  border-radius: var(--yamna-radius-pill);
+  border: 1px solid var(--yamna-border-subtle);
+  background-color: var(--yamna-surface);
+  color: var(--yamna-text-secondary);
+  font-size: 0.79rem;
+  font-weight: 700;
+  white-space: nowrap;
+  cursor: pointer;
+  flex-shrink: 0;
+  font-family: inherit;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.ym-ntf-cat-chip:hover {
+  background-color: var(--yamna-surface-subtle);
+  color: var(--yamna-text-primary);
+}
+
+.ym-ntf-cat-chip.active {
+  background-color: var(--yamna-primary-light);
+  border-color: var(--yamna-primary);
+  color: var(--yamna-primary);
+}
+
+/* Inline Removal / Mute Notice */
+.ym-ntf-inline-notice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+  margin: 0.65rem 0.55rem 0;
+  padding: 0.58rem 0.85rem;
+  border-radius: 8px;
+  background-color: var(--yamna-surface-subtle);
+  border: 1px solid var(--yamna-border-subtle);
+  color: var(--yamna-text-primary);
+  font-size: 0.84rem;
+  font-weight: 600;
+}
+
+.ym-ntf-notice-close {
+  border: 0;
+  background: transparent;
+  color: var(--yamna-text-secondary);
+  display: inline-grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  cursor: pointer;
+}
+
+.ym-ntf-notice-close:hover {
+  background-color: var(--yamna-border-subtle);
+  color: var(--yamna-text-primary);
+}
+
+.ym-ntf-skeletons {
+  gap: 0.5rem;
+  padding: 0.75rem 0.55rem;
+}
+
+.ym-ntf-page-sections {
+  display: flex;
+  flex-direction: column;
+  gap: 0.95rem;
+  padding-top: 0.6rem;
+}
+
+.ym-ntf-load-more {
+  padding: 0.35rem 0.55rem 0;
+}
+
+.ym-ntf-load-more-btn {
+  border-radius: 8px;
+  font-weight: 700;
+  min-height: 40px;
+}
+
+/* --- 5. FACEBOOK-GRADE SETTINGS PANE --- */
+.ym-ntf-settings-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 1.15rem;
+  padding: 0.5rem 0.55rem 0.25rem;
+  border-top: 1px solid var(--yamna-border-subtle);
+}
+
+.ym-ntf-settings-group {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.ym-ntf-settings-subhead {
+  margin: 0;
+  padding-inline: 0.25rem;
+  font-size: 0.84rem;
+  font-weight: 800;
+  color: var(--yamna-text-secondary);
+  letter-spacing: 0.01em;
+}
+
+.ym-ntf-settings-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.ym-ntf-setting-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.85rem;
+  padding: 0.72rem 0.78rem;
+  border-radius: 10px;
+  border: 1px solid transparent;
+  background-color: transparent;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.ym-ntf-setting-card:hover {
+  background-color: var(--yamna-surface-subtle);
+  border-color: var(--yamna-border-subtle);
+}
+
+.ym-ntf-setting-icon {
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  display: inline-grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+
+.ym-ntf-setting-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.ym-ntf-setting-text strong {
+  display: block;
+  font-size: 0.92rem;
+  font-weight: 700;
+  color: var(--yamna-text-primary);
+}
+
+.ym-ntf-setting-text span {
+  display: block;
+  font-size: 0.79rem;
+  line-height: 1.4;
+  color: var(--yamna-text-secondary);
+  margin-top: 0.14rem;
+}
+
+/* --- 6. RESPONSIVE BREAKPOINTS --- */
+@media (max-width: 767px) {
+  .ym-ntf-page-card {
+    padding: 0.85rem 0.4rem 1rem;
+    border-radius: 10px;
+  }
+
+  .ym-ntf-search-wrap {
+    max-width: none;
+    flex-basis: 100%;
+  }
+
+  .ym-ntf-row:not(.is-compact) .ym-ntf-avatar-wrap .avatar.lg {
+    width: 48px;
+    height: 48px;
+    font-size: 1rem;
+  }
+
+  .ym-ntf-type-badge {
+    width: 24px;
+    height: 24px;
+    border-width: 2px;
+  }
+
+  .ym-ntf-more-btn {
+    width: 30px;
+    height: 30px;
+    opacity: 0.88;
+    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.12);
+  }
+
+  .ym-ntf-fr-btn {
+    min-width: 84px;
+    min-height: 34px;
+  }
+}
+
+@media (min-width: 768px) {
+  .ym-ntf-popover {
+    position: absolute;
+    top: calc(100% + 10px);
+    inset-inline-start: auto;
+    inset-inline-end: 0;
+    width: 400px;
+    max-width: min(400px, calc(100vw - 2rem));
+    max-height: min(640px, calc(100dvh - 82px));
+  }
+
+  .ym-ntf-mobile-close {
+    display: none;
+  }
+}
+
+/* --- 7. DARK THEME POLISH --- */
+[data-theme='dark'] .ym-ntf-row.is-unread {
+  background-color: rgba(244, 63, 94, 0.09);
+}
+
+[data-theme='dark'] .ym-ntf-row.is-unread:hover {
+  background-color: rgba(244, 63, 94, 0.15);
+}
+
+[data-theme='dark'] .ym-ntf-switch {
+  background-color: #3f4756;
+}
+
+[data-theme='dark'] .ym-ntf-more-btn {
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.45);
+}

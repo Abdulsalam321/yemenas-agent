@@ -10,13 +10,25 @@ import {
   RealtimeCachePurgePayload,
   RealtimeCommentCreatedPayload,
   RealtimeCommentDeletedPayload,
+  RealtimeCommentUpdatedPayload,
   RealtimeDirectMessagePayload,
+  RealtimeDmDeliveredPayload,
+  RealtimeDmDeletedPayload,
+  RealtimeDmPinnedPayload,
+  RealtimeDmReactionUpdatedPayload,
   RealtimeDmReadPayload,
+  RealtimeDmUpdatedPayload,
   RealtimeEventEnvelope,
   RealtimeGroupMembershipUpdatedPayload,
+  RealtimeMessageRequestAcceptedPayload,
+  RealtimeMessageRequestCreatedPayload,
+  RealtimeMessageRequestRejectedPayload,
+  RealtimeMessageRequestUpdatedPayload,
+  RealtimeMessagingCachePurgePayload,
   RealtimePostAudienceChangedPayload,
   RealtimePostDeletedPayload,
   RealtimePostRemovedPayload,
+  RealtimePostSharedPayload,
   RealtimePostUpdatedPayload,
   RealtimeReactionUpdatedPayload,
   RealtimeSessionRevokedPayload,
@@ -170,6 +182,29 @@ function patchHomeFeedPages(
   );
 }
 
+function patchAllPostCaches(
+  queryClient: QueryClient,
+  mapper: (posts: any[]) => any[],
+): void {
+  patchHomeFeedPages(queryClient, mapper);
+  queryClient.setQueriesData<any[]>(
+    { queryKey: ['profiles', 'posts'] },
+    (prev) => (Array.isArray(prev) ? mapper(prev) : prev),
+  );
+  queryClient.setQueriesData<any[]>(
+    { queryKey: ['saved-posts', 'list'] },
+    (prev) => (Array.isArray(prev) ? mapper(prev) : prev),
+  );
+  queryClient.setQueriesData<any[]>(
+    { queryKey: ['groups', 'posts'] },
+    (prev) => (Array.isArray(prev) ? mapper(prev) : prev),
+  );
+  queryClient.setQueriesData<any[]>(
+    { queryKey: ['groups', 'feed'] },
+    (prev) => (Array.isArray(prev) ? mapper(prev) : prev),
+  );
+}
+
 function patchReelsFeedCaches(
   queryClient: QueryClient,
   mapper: (reels: any[]) => any[],
@@ -178,6 +213,51 @@ function patchReelsFeedCaches(
     { queryKey: ['reels', 'feed'] },
     (prev) => (Array.isArray(prev) ? mapper(prev) : prev),
   );
+  queryClient.setQueriesData<any[]>(
+    { queryKey: ['profiles', 'reels'] },
+    (prev) => (Array.isArray(prev) ? mapper(prev) : prev),
+  );
+}
+
+function compareMessageNumericId(a: string, b: string): number {
+  const numPattern = /^\d{1,19}$/;
+  const aNum = numPattern.test(a);
+  const bNum = numPattern.test(b);
+  if (aNum && bNum) {
+    const ba = BigInt(a);
+    const bb = BigInt(b);
+    return ba < bb ? -1 : ba > bb ? 1 : 0;
+  }
+  if (aNum && !bNum) return -1;
+  if (!aNum && bNum) return 1;
+  return a.localeCompare(b);
+}
+
+function purgeMessagingPeerFromCaches(queryClient: QueryClient, peerUserId: string): void {
+  if (!peerUserId) return;
+  queryClient.removeQueries({ queryKey: queryKeys.messages.thread(peerUserId) });
+  queryClient.removeQueries({ queryKey: queryKeys.messages.threadMeta(peerUserId) });
+
+  const stripPeer = (prev: any) => {
+    if (!prev) return prev;
+    if (Array.isArray(prev)) {
+      return prev.filter((item: any) => item?.peer?.id !== peerUserId);
+    }
+    if (Array.isArray(prev.data)) {
+      return {
+        ...prev,
+        data: prev.data.filter((item: any) => item?.peer?.id !== peerUserId),
+      };
+    }
+    return prev;
+  };
+
+  queryClient.setQueryData(queryKeys.messages.conversations(), stripPeer);
+  queryClient.setQueryData(queryKeys.messages.requests(), stripPeer);
+  queryClient.setQueriesData({ queryKey: ['messages', 'list'] }, stripPeer);
+  void queryClient.invalidateQueries({ queryKey: queryKeys.messages.conversations() });
+  void queryClient.invalidateQueries({ queryKey: queryKeys.messages.requests() });
+  void queryClient.invalidateQueries({ queryKey: ['messages', 'list'] });
 }
 
 /**
@@ -251,16 +331,68 @@ export function applyRealtimeEventToQueryClient(
           const threadKey = queryKeys.messages.thread(peerId);
           const existingThread = queryClient.getQueryData<RealtimeDirectMessagePayload[]>(threadKey);
           if (existingThread) {
-            if (!existingThread.some((m) => m.id === msg.id)) {
-              queryClient.setQueryData<RealtimeDirectMessagePayload[]>(threadKey, [
-                ...existingThread,
-                msg,
-              ]);
+            const existingIdx = existingThread.findIndex(
+              (m) =>
+                m.id === msg.id ||
+                (Boolean(msg.clientMessageId) && m.clientMessageId === msg.clientMessageId),
+            );
+            let nextThread: RealtimeDirectMessagePayload[];
+            const isServerId = /^\d{1,19}$/.test(msg.id);
+            const rank = (s?: string | null): number =>
+              s === 'read' ? 2 : s === 'delivered' ? 1 : 0;
+            if (existingIdx >= 0) {
+              const prev = existingThread[existingIdx] as RealtimeDirectMessagePayload & {
+                localStatus?: unknown;
+                localError?: unknown;
+              };
+              const mergedReadAt = msg.readAt ?? prev.readAt ?? null;
+              const mergedDeliveredAt = msg.deliveredAt ?? prev.deliveredAt ?? null;
+              const bestRank = Math.max(
+                rank(prev.deliveryStatus),
+                rank(msg.deliveryStatus),
+                mergedReadAt ? 2 : mergedDeliveredAt ? 1 : 0,
+              );
+              const merged: Record<string, unknown> = {
+                ...prev,
+                ...msg,
+                readAt: mergedReadAt,
+                deliveredAt: mergedDeliveredAt,
+                deliveryStatus: bestRank >= 2 ? 'read' : bestRank === 1 ? 'delivered' : 'sent',
+              };
+              if (isServerId) {
+                delete merged.localStatus;
+                delete merged.localError;
+              }
+              nextThread = existingThread.slice();
+              nextThread[existingIdx] = merged as unknown as RealtimeDirectMessagePayload;
+            } else {
+              nextThread = [...existingThread, msg];
             }
+            nextThread.sort((a, b) => compareMessageNumericId(a.id, b.id));
+            queryClient.setQueryData<RealtimeDirectMessagePayload[]>(threadKey, nextThread);
           }
         }
       }
       void queryClient.invalidateQueries({ queryKey: queryKeys.messages.conversations() });
+      return;
+    }
+
+    case REALTIME_EVENT_TYPES.DM_DELIVERED: {
+      const payload = envelope.payload as RealtimeDmDeliveredPayload | undefined;
+      if (payload?.messageId && payload.recipientUserId) {
+        const threadKey = queryKeys.messages.thread(payload.recipientUserId);
+        const existingThread = queryClient.getQueryData<RealtimeDirectMessagePayload[]>(threadKey);
+        if (existingThread) {
+          queryClient.setQueryData<RealtimeDirectMessagePayload[]>(
+            threadKey,
+            existingThread.map((m) =>
+              m.id === payload.messageId && !m.readAt && m.deliveryStatus !== 'read'
+                ? { ...m, deliveryStatus: 'delivered', deliveredAt: payload.deliveredAt }
+                : m,
+            ),
+          );
+        }
+      }
       return;
     }
 
@@ -273,18 +405,194 @@ export function applyRealtimeEventToQueryClient(
             : payload.readerUserId;
         const threadKey = queryKeys.messages.thread(otherPeerId);
         const existingThread = queryClient.getQueryData<RealtimeDirectMessagePayload[]>(threadKey);
+        const numPattern = /^\d{1,19}$/;
+        const watermark =
+          payload.lastReadMessageId && numPattern.test(payload.lastReadMessageId)
+            ? BigInt(payload.lastReadMessageId)
+            : null;
+
         if (existingThread) {
           queryClient.setQueryData<RealtimeDirectMessagePayload[]>(
             threadKey,
-            existingThread.map((m) =>
-              m.recipientUserId === payload.readerUserId && !m.readAt
-                ? { ...m, readAt: payload.readAt }
-                : m,
-            ),
+            existingThread.map((m) => {
+              if (m.recipientUserId !== payload.readerUserId || m.readAt) return m;
+              if (watermark !== null && numPattern.test(m.id) && BigInt(m.id) > watermark) {
+                return m;
+              }
+              return { ...m, readAt: payload.readAt, deliveryStatus: 'read' };
+            }),
           );
+        }
+
+        // Update peer's monotonic read watermark in threadMeta cache when peer read our messages
+        if (
+          payload.lastReadMessageId &&
+          numPattern.test(payload.lastReadMessageId) &&
+          currentUserId &&
+          payload.readerUserId !== currentUserId
+        ) {
+          queryClient.setQueryData<any>(queryKeys.messages.threadMeta(otherPeerId), (prev: any) => {
+            if (!prev) return prev;
+            const prevWm =
+              prev.lastReadMessageIdByPeer && numPattern.test(prev.lastReadMessageIdByPeer)
+                ? BigInt(prev.lastReadMessageIdByPeer)
+                : BigInt(0);
+            if (BigInt(payload.lastReadMessageId!) <= prevWm) return prev;
+            return { ...prev, lastReadMessageIdByPeer: payload.lastReadMessageId };
+          });
         }
       }
       void queryClient.invalidateQueries({ queryKey: queryKeys.messages.conversations() });
+      return;
+    }
+
+    case REALTIME_EVENT_TYPES.MESSAGE_REQUEST_CREATED: {
+      void envelope.payload as RealtimeMessageRequestCreatedPayload | undefined;
+      void queryClient.invalidateQueries({ queryKey: queryKeys.messages.requests() });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.messages.conversations() });
+      void queryClient.invalidateQueries({ queryKey: ['messages', 'list'] });
+      return;
+    }
+
+    case REALTIME_EVENT_TYPES.MESSAGE_REQUEST_UPDATED: {
+      const payload = envelope.payload as RealtimeMessageRequestUpdatedPayload | undefined;
+      void queryClient.invalidateQueries({ queryKey: queryKeys.messages.requests() });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.messages.conversations() });
+      void queryClient.invalidateQueries({ queryKey: ['messages', 'list'] });
+      if (payload?.senderUserId) {
+        const existingThread = queryClient.getQueryData(
+          queryKeys.messages.thread(payload.senderUserId),
+        );
+        if (existingThread) {
+          void queryClient.invalidateQueries({
+            queryKey: queryKeys.messages.thread(payload.senderUserId),
+          });
+        }
+      }
+      return;
+    }
+
+    case REALTIME_EVENT_TYPES.MESSAGE_REQUEST_ACCEPTED: {
+      const payload = envelope.payload as RealtimeMessageRequestAcceptedPayload | undefined;
+      if (payload?.acceptedByUserId && payload.peerUserId) {
+        const otherPeerId =
+          currentUserId && payload.acceptedByUserId === currentUserId
+            ? payload.peerUserId
+            : payload.acceptedByUserId;
+        queryClient.setQueryData<any>(queryKeys.messages.threadMeta(otherPeerId), (prev: any) =>
+          prev
+            ? {
+                ...prev,
+                viewerRequestStatus: 'accepted',
+                peerRequestState: 'accepted',
+                canSend: true,
+                sendBlockedReason: null,
+                peerCanReceiveTyping: true,
+              }
+            : prev,
+        );
+      }
+      void queryClient.invalidateQueries({ queryKey: queryKeys.messages.conversations() });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.messages.requests() });
+      void queryClient.invalidateQueries({ queryKey: ['messages', 'list'] });
+      return;
+    }
+
+    case REALTIME_EVENT_TYPES.MESSAGE_REQUEST_REJECTED: {
+      const payload = envelope.payload as RealtimeMessageRequestRejectedPayload | undefined;
+      if (payload?.peerUserId) {
+        queryClient.setQueryData<any>(queryKeys.messages.threadMeta(payload.peerUserId), (prev: any) =>
+          prev
+            ? {
+                ...prev,
+                viewerRequestStatus: 'declined',
+                canSend: false,
+                sendBlockedReason: 'CONVERSATION_READ_ONLY',
+                peerCanReceiveTyping: false,
+              }
+            : prev,
+        );
+      }
+      void queryClient.invalidateQueries({ queryKey: queryKeys.messages.requests() });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.messages.conversations() });
+      void queryClient.invalidateQueries({ queryKey: ['messages', 'list'] });
+      return;
+    }
+
+    case REALTIME_EVENT_TYPES.MESSAGING_CACHE_PURGE: {
+      const payload = envelope.payload as RealtimeMessagingCachePurgePayload | undefined;
+      if (payload?.peerUserId) {
+        purgeMessagingPeerFromCaches(queryClient, payload.peerUserId);
+      }
+      return;
+    }
+
+    case REALTIME_EVENT_TYPES.DM_UPDATED: {
+      const payload = envelope.payload as RealtimeDmUpdatedPayload | undefined;
+      if (payload?.messageId) {
+        queryClient.setQueriesData<any[]>({ queryKey: ['messages', 'thread'] }, (prev) =>
+          Array.isArray(prev)
+            ? prev.map((m) =>
+                m.id === payload.messageId
+                  ? { ...m, bodyText: payload.bodyText, editedAt: payload.editedAt, editVersion: payload.editVersion }
+                  : m,
+              )
+            : prev,
+        );
+        void queryClient.invalidateQueries({ queryKey: queryKeys.messages.conversations() });
+      }
+      return;
+    }
+
+    case REALTIME_EVENT_TYPES.DM_DELETED: {
+      const payload = envelope.payload as RealtimeDmDeletedPayload | undefined;
+      if (payload?.messageId) {
+        queryClient.setQueriesData<any[]>({ queryKey: ['messages', 'thread'] }, (prev) => {
+          if (!Array.isArray(prev)) return prev;
+          if (payload.scope === 'self') {
+            return prev.filter((m) => m.id !== payload.messageId);
+          }
+          return prev.map((m) =>
+            m.id === payload.messageId
+              ? { ...m, deletedForEveryone: true, bodyText: null, reactionsSummary: [] }
+              : m,
+          );
+        });
+        void queryClient.invalidateQueries({ queryKey: queryKeys.messages.conversations() });
+      }
+      return;
+    }
+
+    case REALTIME_EVENT_TYPES.DM_REACTION_UPDATED: {
+      const payload = envelope.payload as RealtimeDmReactionUpdatedPayload | undefined;
+      if (payload?.messageId && Array.isArray(payload.reactionsSummary)) {
+        const isOwn = Boolean(currentUserId && payload.actorId === currentUserId);
+        queryClient.setQueriesData<any[]>({ queryKey: ['messages', 'thread'] }, (prev) =>
+          Array.isArray(prev)
+            ? prev.map((m) => {
+                if (m.id !== payload.messageId) return m;
+                const prevMine = new Set<string>(
+                  Array.isArray(m.reactionsSummary)
+                    ? m.reactionsSummary.filter((r: any) => r.reactedBySelf).map((r: any) => r.emoji)
+                    : [],
+                );
+                const nextSummary = payload.reactionsSummary.map((r) => ({
+                  emoji: r.emoji,
+                  count: r.count,
+                  reactedBySelf: isOwn ? payload.emoji === r.emoji : prevMine.has(r.emoji),
+                }));
+                return { ...m, reactionsSummary: nextSummary };
+              })
+            : prev,
+        );
+      }
+      return;
+    }
+
+    case REALTIME_EVENT_TYPES.DM_PINNED:
+    case REALTIME_EVENT_TYPES.CONVERSATION_UPDATED: {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.messages.conversations() });
+      void queryClient.invalidateQueries({ queryKey: ['messages', 'list'] });
       return;
     }
 
@@ -315,8 +623,21 @@ export function applyRealtimeEventToQueryClient(
         queryClient.setQueryData<any>(queryKeys.feed.post(payload.postId), (prev: any) =>
           prev ? applyPatch(prev) : prev,
         );
-        patchHomeFeedPages(queryClient, (posts) =>
+        patchAllPostCaches(queryClient, (posts) =>
           posts.map((p) => (p.id === payload.postId ? applyPatch(p) : p)),
+        );
+      }
+      return;
+    }
+
+    case REALTIME_EVENT_TYPES.POST_SHARED: {
+      const payload = envelope.payload as RealtimePostSharedPayload | undefined;
+      if (payload?.postId && typeof payload.sharesCount === 'number') {
+        queryClient.setQueryData<any>(queryKeys.feed.post(payload.postId), (prev: any) =>
+          prev ? { ...prev, sharesCount: payload.sharesCount } : prev,
+        );
+        patchAllPostCaches(queryClient, (posts) =>
+          posts.map((p) => (p.id === payload.postId ? { ...p, sharesCount: payload.sharesCount } : p)),
         );
       }
       return;
@@ -327,7 +648,7 @@ export function applyRealtimeEventToQueryClient(
       if (payload?.postId) {
         queryClient.removeQueries({ queryKey: queryKeys.feed.post(payload.postId) });
         queryClient.removeQueries({ queryKey: queryKeys.feed.comments(payload.postId) });
-        patchHomeFeedPages(queryClient, (posts) => posts.filter((p) => p.id !== payload.postId));
+        patchAllPostCaches(queryClient, (posts) => posts.filter((p) => p.id !== payload.postId));
       }
       return;
     }
@@ -341,7 +662,7 @@ export function applyRealtimeEventToQueryClient(
         } else {
           queryClient.removeQueries({ queryKey: queryKeys.feed.post(payload.postId) });
           queryClient.removeQueries({ queryKey: queryKeys.feed.comments(payload.postId) });
-          patchHomeFeedPages(queryClient, (posts) => posts.filter((p) => p.id !== payload.postId));
+          patchAllPostCaches(queryClient, (posts) => posts.filter((p) => p.id !== payload.postId));
         }
       }
       return;
@@ -353,7 +674,7 @@ export function applyRealtimeEventToQueryClient(
         queryClient.setQueryData<any>(queryKeys.feed.post(payload.postId), (prev: any) =>
           prev ? { ...prev, audience: payload.newAudience } : prev,
         );
-        patchHomeFeedPages(queryClient, (posts) =>
+        patchAllPostCaches(queryClient, (posts) =>
           posts.map((p) => (p.id === payload.postId ? { ...p, audience: payload.newAudience } : p)),
         );
       }
@@ -373,6 +694,7 @@ export function applyRealtimeEventToQueryClient(
           return;
         }
 
+        const hadCachedList = Array.isArray(queryClient.getQueryData<any[]>(commentsKey));
         let inserted = false;
         queryClient.setQueryData<any[]>(commentsKey, (prev) => {
           const list = Array.isArray(prev) ? prev : [];
@@ -384,6 +706,7 @@ export function applyRealtimeEventToQueryClient(
           if (existsAnywhere) return list;
 
           inserted = true;
+          const emptyBd = { like: 0, love: 0, haha: 0, wow: 0, sad: 0, angry: 0 };
           const newComment = {
             id: payload.commentId,
             ...(isReel ? { reelId: payload.postId } : { postId: payload.postId }),
@@ -395,8 +718,13 @@ export function applyRealtimeEventToQueryClient(
               avatarMediaId: payload.authorAvatarMediaId,
             },
             commentText: payload.commentText,
-            reactionsCount: 0,
+            isEdited: false,
+            ...(isReel
+              ? { likesCount: 0, viewerHasLiked: false }
+              : { reactionsCount: 0 }),
+            reactionBreakdown: emptyBd,
             viewerReaction: null,
+            canEdit: currentUserId === payload.authorId,
             canDelete: currentUserId === payload.authorId,
             createdAt: payload.createdAt,
             replies: [],
@@ -406,14 +734,18 @@ export function applyRealtimeEventToQueryClient(
             return [...list, newComment];
           }
 
-          return list.map((parent) => {
+          let attachedToParent = false;
+          const next = list.map((parent) => {
             if (parent.id === payload.parentCommentId) {
+              attachedToParent = true;
               const replies = parent.replies || [];
               if (replies.some((r: any) => r.id === payload.commentId)) return parent;
               return { ...parent, replies: [...replies, newComment] };
             }
             return parent;
           });
+          // If replying to a parent not yet hydrated in cache, keep list intact and let background refetch hydrate
+          return attachedToParent ? next : list;
         });
 
         if (inserted) {
@@ -430,7 +762,7 @@ export function applyRealtimeEventToQueryClient(
               if (!prev) return prev;
               return { ...prev, commentsCount: (prev.commentsCount || 0) + 1 };
             });
-            patchHomeFeedPages(queryClient, (posts) =>
+            patchAllPostCaches(queryClient, (posts) =>
               posts.map((p) =>
                 p.id === payload.postId
                   ? { ...p, commentsCount: (p.commentsCount || 0) + 1 }
@@ -438,7 +770,34 @@ export function applyRealtimeEventToQueryClient(
               ),
             );
           }
+          // If the comment thread wasn't loaded before (e.g. reply to older parent), sync in background
+          if (!hadCachedList && payload.parentCommentId) {
+            void queryClient.invalidateQueries({ queryKey: commentsKey });
+          }
         }
+      }
+      return;
+    }
+
+    case REALTIME_EVENT_TYPES.COMMENT_UPDATED: {
+      const payload = envelope.payload as RealtimeCommentUpdatedPayload | undefined;
+      if (payload?.postId && payload.commentId) {
+        const isReel = payload.targetType === 'reel';
+        const commentsKey = isReel
+          ? queryKeys.reels.comments(payload.postId)
+          : queryKeys.feed.comments(payload.postId);
+
+        queryClient.setQueryData<any[]>(commentsKey, (prev) => {
+          if (!Array.isArray(prev)) return prev;
+          const patchComment = (c: any) =>
+            c.id === payload.commentId
+              ? { ...c, commentText: payload.commentText, isEdited: true }
+              : c;
+          return prev.map((c) => ({
+            ...patchComment(c),
+            replies: Array.isArray(c.replies) ? c.replies.map(patchComment) : c.replies,
+          }));
+        });
       }
       return;
     }
@@ -474,7 +833,7 @@ export function applyRealtimeEventToQueryClient(
             if (!prev) return prev;
             return { ...prev, commentsCount: Math.max(0, (prev.commentsCount || 0) - removed) };
           });
-          patchHomeFeedPages(queryClient, (posts) =>
+          patchAllPostCaches(queryClient, (posts) =>
             posts.map((p) =>
               p.id === payload.postId
                 ? { ...p, commentsCount: Math.max(0, (p.commentsCount || 0) - removed) }
@@ -503,7 +862,7 @@ export function applyRealtimeEventToQueryClient(
           queryClient.setQueryData<any>(queryKeys.feed.post(payload.targetId), (prev: any) =>
             prev ? patchPost(prev) : prev,
           );
-          patchHomeFeedPages(queryClient, (posts) =>
+          patchAllPostCaches(queryClient, (posts) =>
             posts.map((p) => (p.id === payload.targetId ? patchPost(p) : p)),
           );
         } else if (payload.targetType === 'reel') {
@@ -511,23 +870,40 @@ export function applyRealtimeEventToQueryClient(
             reels.map((r) =>
               r.id === payload.targetId
                 ? {
-                    ...r,
-                    likesCount: payload.reactionsCount,
-                    ...(isOwnAction ? { viewerHasLiked: payload.action === 'added' } : {}),
-                  }
+                  ...r,
+                  likesCount: payload.reactionsCount,
+                  ...(isOwnAction
+                    ? {
+                        viewerHasLiked: payload.action !== 'removed',
+                        viewerReaction: payload.reactionType ?? null,
+                      }
+                    : {}),
+                }
                 : r,
             ),
           );
         } else if (payload.targetType === 'comment' && payload.postId) {
-          queryClient.setQueryData<any[]>(queryKeys.feed.comments(payload.postId), (prev) => {
+          const isReelComment = payload.parentType === 'reel';
+          const commentsKey = isReelComment
+            ? queryKeys.reels.comments(payload.postId)
+            : queryKeys.feed.comments(payload.postId);
+          queryClient.setQueryData<any[]>(commentsKey, (prev) => {
             if (!Array.isArray(prev)) return prev;
             const patchComment = (c: any) =>
               c.id === payload.targetId
                 ? {
-                    ...c,
-                    reactionsCount: payload.reactionsCount,
-                    ...(isOwnAction ? { viewerReaction: payload.reactionType ?? null } : {}),
-                  }
+                  ...c,
+                  ...(isReelComment
+                    ? { likesCount: payload.reactionsCount }
+                    : { reactionsCount: payload.reactionsCount }),
+                  ...(payload.reactionBreakdown ? { reactionBreakdown: payload.reactionBreakdown } : {}),
+                  ...(isOwnAction
+                    ? {
+                        viewerReaction: payload.reactionType ?? null,
+                        ...(isReelComment ? { viewerHasLiked: payload.action !== 'removed' } : {}),
+                      }
+                    : {}),
+                }
                 : c;
             return prev.map((c) => ({
               ...patchComment(c),
@@ -580,6 +956,8 @@ export function applyRealtimeEventToQueryClient(
         queryClient.removeQueries({ queryKey: queryKeys.groups.posts(payload.groupId) });
         queryClient.removeQueries({ queryKey: queryKeys.groups.members(payload.groupId, 'pending') });
         void queryClient.invalidateQueries({ queryKey: queryKeys.groups.detail(payload.groupId) });
+      } else if (payload?.scope === 'messaging' && payload.peerUserId) {
+        purgeMessagingPeerFromCaches(queryClient, payload.peerUserId);
       }
       return;
     }
@@ -652,7 +1030,9 @@ export class RealtimeClientManager {
   private readonly reconnectListeners = new Set<RealtimeReconnectListener>();
   private readonly recoveryListeners = new Set<RealtimeRecoveryListener>();
   private readonly lastTypingEmitByPeer = new Map<string, number>();
+  private readonly ackedDeliveredIds = new Set<string>();
   private readonly subscribedRooms = new Set<string>();
+  private readonly roomRefCounts = new Map<string, number>();
 
   private socket: SocketLike | null = null;
   private refCount = 0;
@@ -664,6 +1044,7 @@ export class RealtimeClientManager {
   private activeSubject: string | null = null;
   private hasConnectedOnce = false;
   private reconnectAttemptCount = 0;
+  private isBrowserOffline = false;
 
   constructor(options: RealtimeClientManagerOptions = {}) {
     this.endpointUrl = resolveRealtimeEndpoint(options.apiBaseUrl ?? API_BASE_URL);
@@ -685,6 +1066,14 @@ export class RealtimeClientManager {
         : typeof document !== 'undefined'
           ? (document as unknown as EventTargetLike)
           : null;
+    if (
+      typeof window !== 'undefined' &&
+      this.windowTarget === (window as unknown as EventTargetLike) &&
+      typeof navigator !== 'undefined' &&
+      navigator.onLine === false
+    ) {
+      this.isBrowserOffline = true;
+    }
   }
 
   public getStatus(): RealtimeConnectionStatus {
@@ -783,15 +1172,39 @@ export class RealtimeClientManager {
     this.socket.emit('dm:typing', { recipientUserId, isTyping });
   }
 
+  public emitDelivered(conversationId: string, messageId: string): void {
+    if (!this.socket || !this.socket.connected) return;
+    if (!conversationId || !messageId) return;
+    const dedupeKey = `${conversationId}:${messageId}`;
+    if (this.ackedDeliveredIds.has(dedupeKey)) return;
+    this.ackedDeliveredIds.add(dedupeKey);
+    while (this.ackedDeliveredIds.size > 500) {
+      const oldest = this.ackedDeliveredIds.values().next().value;
+      if (oldest === undefined) break;
+      this.ackedDeliveredIds.delete(oldest);
+    }
+    this.socket.emit('dm:delivered', { conversationId, messageId });
+  }
+
+  public emitRaw(event: string, data: any): void {
+    if (!this.socket || !this.socket.connected) return;
+    this.socket.emit(event, data);
+  }
+
   public async joinRoom(room: string): Promise<boolean> {
     if (!room) return false;
+    const prevCount = this.roomRefCounts.get(room) ?? 0;
+    this.roomRefCounts.set(room, prevCount + 1);
+    const alreadySubscribed = this.subscribedRooms.has(room);
     this.subscribedRooms.add(room);
     if (!this.socket || !this.socket.connected) return false;
+    if (alreadySubscribed && prevCount > 0) return true;
     return new Promise<boolean>((resolve) => {
       this.socket?.emit('room:join', { room }, (ack: any) => {
         const ok = Boolean(ack && ack.ok);
         if (!ok) {
           this.subscribedRooms.delete(room);
+          this.roomRefCounts.delete(room);
         }
         resolve(ok);
       });
@@ -800,6 +1213,12 @@ export class RealtimeClientManager {
 
   public async leaveRoom(room: string): Promise<boolean> {
     if (!room) return false;
+    const prevCount = this.roomRefCounts.get(room) ?? 0;
+    if (prevCount > 1) {
+      this.roomRefCounts.set(room, prevCount - 1);
+      return true;
+    }
+    this.roomRefCounts.delete(room);
     this.subscribedRooms.delete(room);
     if (!this.socket || !this.socket.connected) return false;
     return new Promise<boolean>((resolve) => {
@@ -852,28 +1271,32 @@ export class RealtimeClientManager {
   }
 
   private pruneEvictedRooms(envelope: RealtimeEventEnvelope<any, any>): void {
+    const drop = (room: string) => {
+      this.subscribedRooms.delete(room);
+      this.roomRefCounts.delete(room);
+    };
     if (envelope.type === REALTIME_EVENT_TYPES.POST_REMOVED) {
       const p = envelope.payload as RealtimePostRemovedPayload | undefined;
       if (p?.postId) {
-        this.subscribedRooms.delete(p.targetType === 'reel' ? `reel:${p.postId}` : `post:${p.postId}`);
+        drop(p.targetType === 'reel' ? `reel:${p.postId}` : `post:${p.postId}`);
       }
     } else if (envelope.type === REALTIME_EVENT_TYPES.POST_DELETED) {
       const p = envelope.payload as RealtimePostDeletedPayload | undefined;
       if (p?.postId) {
-        this.subscribedRooms.delete(`post:${p.postId}`);
+        drop(`post:${p.postId}`);
       }
     } else if (envelope.type === REALTIME_EVENT_TYPES.CACHE_PURGE) {
       const p = envelope.payload as RealtimeCachePurgePayload | undefined;
       if (p?.scope === 'post' && p.postId) {
-        this.subscribedRooms.delete(`post:${p.postId}`);
+        drop(`post:${p.postId}`);
       } else if (p?.scope === 'reel' && p.reelId) {
-        this.subscribedRooms.delete(`reel:${p.reelId}`);
+        drop(`reel:${p.reelId}`);
       } else if (p?.scope === 'group' && p.groupId) {
         if (p.reason === 'MOD_ROLE_REVOKED') {
-          this.subscribedRooms.delete(`group:${p.groupId}:mods`);
+          drop(`group:${p.groupId}:mods`);
         } else {
-          this.subscribedRooms.delete(`group:${p.groupId}`);
-          this.subscribedRooms.delete(`group:${p.groupId}:mods`);
+          drop(`group:${p.groupId}`);
+          drop(`group:${p.groupId}:mods`);
         }
       }
     }
@@ -907,22 +1330,53 @@ export class RealtimeClientManager {
 
     if (this.windowTarget) {
       const onOnline = () => {
+        this.isBrowserOffline = false;
         if (!this.sessionManager.getAccessToken() || this.refCount <= 0) return;
         if (!this.socket || !this.socket.connected) {
           this.ensureSocketConnected();
+        } else {
+          this.socket.emit('presence:heartbeat', {});
         }
         this.emitRecovery('network_online');
       };
+      const onOffline = () => {
+        this.isBrowserOffline = true;
+        this.stopHeartbeat();
+        if (this.socket && this.socket.connected) {
+          try {
+            this.socket.disconnect();
+          } catch {
+            // ignore disconnect errors while offline
+          }
+        }
+        this.setStatus('disconnected');
+      };
+      const onPageHide = () => {
+        this.stopHeartbeat();
+        if (this.socket && this.socket.connected) {
+          try {
+            this.socket.disconnect();
+          } catch {
+            // ignore unload disconnect errors
+          }
+        }
+      };
       this.windowTarget.addEventListener('online', onOnline);
+      this.windowTarget.addEventListener('offline', onOffline);
+      this.windowTarget.addEventListener('pagehide', onPageHide);
       cleanups.push(() => this.windowTarget?.removeEventListener('online', onOnline));
+      cleanups.push(() => this.windowTarget?.removeEventListener('offline', onOffline));
+      cleanups.push(() => this.windowTarget?.removeEventListener('pagehide', onPageHide));
     }
 
     if (this.documentTarget) {
       const onVisibilityChange = () => {
         if (this.documentTarget?.visibilityState !== 'visible') return;
-        if (!this.sessionManager.getAccessToken() || this.refCount <= 0) return;
+        if (this.isBrowserOffline || !this.sessionManager.getAccessToken() || this.refCount <= 0) return;
         if (!this.socket || !this.socket.connected) {
           this.ensureSocketConnected();
+        } else {
+          this.socket.emit('presence:heartbeat', {});
         }
         this.emitRecovery('visibility');
       };
@@ -953,6 +1407,7 @@ export class RealtimeClientManager {
         this.deduper.clear();
         this.versionGuard.clear();
         this.subscribedRooms.clear();
+        this.roomRefCounts.clear();
         this.destroySocket();
         return;
       }
@@ -969,6 +1424,7 @@ export class RealtimeClientManager {
           this.deduper.clear();
           this.versionGuard.clear();
           this.subscribedRooms.clear();
+        this.roomRefCounts.clear();
           this.destroySocket();
           if (this.refCount > 0) {
             this.ensureSocketConnected();
@@ -991,6 +1447,11 @@ export class RealtimeClientManager {
   }
 
   private ensureSocketConnected(): void {
+    if (this.isBrowserOffline) {
+      this.setStatus('disconnected');
+      return;
+    }
+
     if (this.socket) {
       if (!this.socket.connected) {
         this.setStatus('connecting');
@@ -1026,6 +1487,7 @@ export class RealtimeClientManager {
 
     socket.on('connect', () => {
       const isReconnect = this.hasConnectedOnce;
+      this.isBrowserOffline = false;
       this.hasConnectedOnce = true;
       this.setStatus('connected');
       this.startHeartbeat();
@@ -1054,10 +1516,12 @@ export class RealtimeClientManager {
     socket.on('disconnect', () => {
       this.stopHeartbeat();
       if (this.socket === socket) {
-        if (this.hasConnectedOnce && this.sessionManager.getAccessToken()) {
+        if (this.hasConnectedOnce && !this.isBrowserOffline && this.sessionManager.getAccessToken()) {
           this.reconnectAttemptCount += 1;
         }
-        this.setStatus(this.sessionManager.getAccessToken() ? 'connecting' : 'disconnected');
+        this.setStatus(
+          this.isBrowserOffline || !this.sessionManager.getAccessToken() ? 'disconnected' : 'connecting',
+        );
       }
     });
 
@@ -1073,6 +1537,7 @@ export class RealtimeClientManager {
         }
       } else if (code && TERMINAL_SOCKET_REVOKE_REASONS.has(code)) {
         this.subscribedRooms.clear();
+        this.roomRefCounts.clear();
         this.destroySocket();
         this.sessionManager.clearSession(code);
       }
@@ -1100,6 +1565,7 @@ export class RealtimeClientManager {
         }
         if (TERMINAL_SOCKET_REVOKE_REASONS.has(reason)) {
           this.subscribedRooms.clear();
+        this.roomRefCounts.clear();
           this.destroySocket();
           this.sessionManager.clearSession(reason);
           return;
@@ -1165,6 +1631,7 @@ export class RealtimeClientManager {
     this.reconnectAttemptCount = 0;
     this.deduper.clear();
     this.versionGuard.clear();
+    this.ackedDeliveredIds.clear();
     this.subscribedRooms.clear();
   }
 }

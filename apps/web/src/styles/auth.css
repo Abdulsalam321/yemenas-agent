@@ -1,0 +1,297 @@
+/* ============================================================================
+ * YAMNA — Guest Authentication Landing (2026 Modern Split) & Auth Modals
+ * ============================================================================ */
+
+/* ============================================================================
+ * 11. GUEST AUTH SHELL & MODALS (FacebookAuthShell + Story Modals)
+ * ============================================================================ */
+.fb-auth-page {
+  width: 100%;
+  max-width: 1020px;
+  margin-inline: auto;
+  padding-block: 1rem 2rem;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1.5rem;
+  align-items: center;
+}
+
+.fb-auth-mobile-header {
+  text-align: center;
+  margin-bottom: 0.75rem;
+}
+
+.fb-auth-brand-col {
+  display: none;
+}
+
+.fb-desktop-brand-heading {
+  margin-bottom: 0.85rem;
+}
+
+.fb-brand-display {
+  margin: 0;
+  font-size: clamp(2rem, 4vw, 2.75rem);
+  font-weight: 900;
+  color: var(--yamna-primary);
+  letter-spacing: -0.02em;
+  line-height: 1.1;
+}
+
+.fb-brand-tagline {
+  margin: 0.5rem 0 0;
+  font-size: 1.05rem;
+  color: var(--yamna-text-secondary);
+  line-height: 1.55;
+}
+
+.hero-pillars {
+  display: flex;
+  flex-direction: column;
+  gap: 0.7rem;
+  margin-top: 1.25rem;
+}
+
+.hero-pillar {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.75rem;
+  padding: 0.8rem 0.95rem;
+  border-radius: var(--yamna-radius-md);
+  background-color: var(--yamna-surface);
+  border: 1px solid var(--yamna-border);
+  box-shadow: var(--yamna-shadow-xs);
+}
+
+.hero-pillar-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 0.22rem;
+  min-width: 0;
+}
+
+.hero-pillar-copy strong {
+  display: block;
+  font-size: 0.94rem;
+  font-weight: 700;
+  color: var(--yamna-text-primary);
+  line-height: 1.35;
+}
+
+.hero-pillar-copy span {
+  display: block;
+  font-size: 0.84rem;
+  color: var(--yamna-text-secondary);
+  line-height: 1.48;
+}
+
+.fb-auth-footer {
+  max-width: 980px;
+  margin: 2rem auto 0;
+  padding: 1rem 0.75rem 1.5rem;
+  border-top: 1px solid var(--yamna-border);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.45rem;
+  text-align: center;
+  color: var(--yamna-text-secondary);
+  font-size: 0.8rem;
+}
+
+.fb-auth-footer-links {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.45rem;
+}
+
+.fb-auth-footer-copy {
+  color: var(--yamna-text-muted);
+  font-size: 0.76rem;
+}
+
+.hero-pillar-icon {
+  width: 38px;
+  height: 38px;
+  border-radius: 10px;
+  background-color: var(--yamna-primary-light);
+  color: var(--yamna-primary);
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+
+.fb-auth-card-col {
+  width: 100%;
+  max-width: 430px;
+  margin-inline: auto;
+}
+
+.fb-login-card {
+  padding: 1.25rem;
+  border-radius: var(--yamna-radius-lg);
+}
+
+.fb-input-lg {
+  min-height: 46px;
+  font-size: 0.95rem;
+}
+
+.fb-pass-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.fb-pass-wrap .input {
+  padding-inline-end: 2.75rem;
+}
+
+.fb-pass-toggle {
+  position: absolute;
+  inset-inline-end: 0.45rem;
+  width: 34px;
+  height: 34px;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--yamna-text-secondary);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+}
+
+.fb-btn-create {
+  min-height: 44px;
+  padding-inline: 1.35rem;
+  background-color: var(--yamna-success);
+  color: #ffffff;
+  border-radius: var(--yamna-radius-sm);
+  border: 0;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.fb-btn-create:hover:not(:disabled) {
+  filter: brightness(0.92);
+}
+
+.fb-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: var(--yamna-z-modal);
+  background: rgba(18, 19, 22, 0.56);
+  backdrop-filter: blur(3px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0.85rem;
+  overflow-y: auto;
+}
+
+.fb-signup-modal {
+  width: 100%;
+  max-width: 470px;
+  max-height: 90dvh;
+  background-color: var(--yamna-surface);
+  border-radius: var(--yamna-radius-lg);
+  border: 1px solid var(--yamna-border);
+  box-shadow: var(--yamna-shadow-lg);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.fb-signup-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.95rem 1.15rem;
+  border-bottom: 1px solid var(--yamna-border);
+}
+
+.fb-signup-header h2 {
+  margin: 0;
+  font-size: 1.15rem;
+  font-weight: 800;
+}
+
+.fb-signup-header p {
+  margin: 0.15rem 0 0;
+  font-size: 0.82rem;
+  color: var(--yamna-text-secondary);
+}
+
+.fb-signup-body {
+  padding: 1rem 1.15rem 1.2rem;
+  overflow-y: auto;
+}
+
+.fb-name-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.6rem;
+}
+
+.fb-dob-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.5rem;
+}
+
+.fb-gender-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.55rem;
+}
+
+.fb-gender-box {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0.52rem 0.75rem;
+  border-radius: var(--yamna-radius-sm);
+  border: 1px solid var(--yamna-border);
+  background-color: var(--yamna-surface-subtle);
+  font-size: 0.86rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.fb-gender-box.selected {
+  border-color: var(--yamna-primary);
+  background-color: var(--yamna-primary-subtle);
+  color: var(--yamna-primary);
+}
+
+.fb-label-hint {
+  font-size: 0.76rem;
+  color: var(--yamna-text-muted);
+}
+
+.fb-legal-note {
+  font-size: 0.76rem;
+  color: var(--yamna-text-muted);
+  line-height: 1.5;
+  margin: 0.6rem 0;
+}
+
+.fb-strength-bars {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 0.3rem;
+  margin-top: 0.35rem;
+}
+
+.fb-strength-bar {
+  height: 4px;
+  border-radius: 4px;
+  background-color: var(--yamna-border);
+}
+
+.fb-strength-bar.weak { background-color: var(--yamna-danger); }
+.fb-strength-bar.medium { background-color: var(--yamna-accent-gold); }
+.fb-strength-bar.strong { background-color: var(--yamna-success); }
+

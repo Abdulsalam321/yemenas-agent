@@ -19,6 +19,8 @@ import { AuthGuard } from '../authorization/auth.guard';
 import {
   createReelCommentSchema,
   createReelSchema,
+  editReelCommentSchema,
+  likeReelSchema,
   recordReelViewSchema,
   reportReelSchema,
   shareReelSchema,
@@ -29,7 +31,7 @@ import { ReelsService } from './reels.service';
 @Controller()
 @UseGuards(AuthGuard)
 export class ReelsController {
-  constructor(@Inject(ReelsService) private readonly reels: ReelsService) {}
+  constructor(@Inject(ReelsService) private readonly reels: ReelsService) { }
 
   @Post('reels')
   async createReel(@Req() req: YamnaRequest, @Body() body: unknown) {
@@ -43,7 +45,9 @@ export class ReelsController {
     @Query('limit') limitRaw?: string,
     @Query('offset') offsetRaw?: string,
     @Query('tag') tag?: string,
+    @Query('audio') audio?: string,
     @Query('savedOnly') savedOnlyRaw?: string,
+    @Query('followingOnly') followingOnlyRaw?: string,
   ) {
     const limit = limitRaw ? Number(limitRaw) : 15;
     const offset = offsetRaw ? Number(offsetRaw) : 0;
@@ -51,7 +55,9 @@ export class ReelsController {
       limit: Number.isFinite(limit) ? limit : 15,
       offset: Number.isFinite(offset) ? offset : 0,
       tag,
+      audio,
       savedOnly: savedOnlyRaw === 'true' || savedOnlyRaw === '1',
+      followingOnly: followingOnlyRaw === 'true' || followingOnlyRaw === '1',
     });
     return withMeta(res.items, {
       cursor: res.nextOffset !== null ? String(res.nextOffset) : null,
@@ -94,8 +100,9 @@ export class ReelsController {
 
   @Post('reels/:reelId/like')
   @HttpCode(HttpStatus.OK)
-  async toggleLike(@Req() req: YamnaRequest, @Param('reelId') reelId: string) {
-    return this.reels.toggleLike(req.auth!, parseIdParam(reelId, 'reelId'));
+  async toggleLike(@Req() req: YamnaRequest, @Param('reelId') reelId: string, @Body() body: unknown) {
+    const parsed = likeReelSchema.parse(body ?? {});
+    return this.reels.toggleLike(req.auth!, parseIdParam(reelId, 'reelId'), parsed.reactionType);
   }
 
   @Post('reels/:reelId/save')
@@ -127,6 +134,19 @@ export class ReelsController {
   async addComment(@Req() req: YamnaRequest, @Param('reelId') reelId: string, @Body() body: unknown) {
     const parsed = createReelCommentSchema.parse(body);
     return this.reels.addComment(req.auth!, parseIdParam(reelId, 'reelId'), parsed);
+  }
+
+  @Patch('reels/comments/:commentId')
+  async editComment(@Req() req: YamnaRequest, @Param('commentId') commentId: string, @Body() body: unknown) {
+    const parsed = editReelCommentSchema.parse(body);
+    return this.reels.editComment(req.auth!, parseIdParam(commentId, 'commentId'), parsed);
+  }
+
+  @Post('reels/comments/:commentId/like')
+  @HttpCode(HttpStatus.OK)
+  async toggleCommentLike(@Req() req: YamnaRequest, @Param('commentId') commentId: string, @Body() body: unknown) {
+    const parsed = likeReelSchema.parse(body ?? {});
+    return this.reels.toggleCommentLike(req.auth!, parseIdParam(commentId, 'commentId'), parsed.reactionType);
   }
 
   @Delete('reels/comments/:commentId')

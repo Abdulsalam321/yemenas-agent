@@ -388,6 +388,17 @@ describe('Phase P2 — Authenticated Real-Time Infrastructure (Notifications, DM
     const bob = await createUser('p2_dm_bob', 'بوب رسائل', 'p2_dm_bob@yamna.ye');
     const stranger = await createUser('p2_dm_str', 'غريب رسائل', 'p2_dm_str@yamna.ye');
 
+    // PD-05: Establish friendship between Alice & Bob so accepted DM flow applies under message_requests default
+    const fr = await request(app.getHttpServer())
+      .post('/api/v1/friends/requests')
+      .set('Authorization', `Bearer ${alice.token}`)
+      .send({ targetUserId: bob.id })
+      .expect(201);
+    await request(app.getHttpServer())
+      .post(`/api/v1/friends/requests/${fr.body.data.requestId}/accept`)
+      .set('Authorization', `Bearer ${bob.token}`)
+      .expect(200);
+
     const aliceSock = connectSocket({ token: alice.token });
     const bobSock = connectSocket({ token: bob.token });
     const strangerSock = connectSocket({ token: stranger.token });
@@ -401,7 +412,7 @@ describe('Phase P2 — Authenticated Real-Time Infrastructure (Notifications, DM
     const bobDmP = waitForEnvelope(bobSock, (e) => e.type === REALTIME_EVENT_TYPES.DM_CREATED);
     const sendStart = performance.now();
 
-    await request(app.getHttpServer())
+    const firstSend = await request(app.getHttpServer())
       .post(`/api/v1/messages/${alice.id}`)
       .set('Authorization', `Bearer ${bob.token}`)
       .send({ bodyText: 'السلام عليكم في البث المباشر' })
@@ -414,7 +425,7 @@ describe('Phase P2 — Authenticated Real-Time Infrastructure (Notifications, DM
     expect(bobDm.eventId).toBe(aliceDm.eventId);
     expect(singleDmLatencyMs).toBeLessThan(500);
 
-    // 3B. Alice opens thread -> marks read -> Bob receives dm.read
+    // 3B. PD-05: GET thread is strictly read-only; explicit POST /read emits dm.read to Bob
     const bobReadP = waitForEnvelope(
       bobSock,
       (e) => e.type === REALTIME_EVENT_TYPES.DM_READ && e.payload.readerUserId === alice.id,
@@ -422,6 +433,11 @@ describe('Phase P2 — Authenticated Real-Time Infrastructure (Notifications, DM
     await request(app.getHttpServer())
       .get(`/api/v1/messages/${bob.id}`)
       .set('Authorization', `Bearer ${alice.token}`)
+      .expect(200);
+    await request(app.getHttpServer())
+      .post(`/api/v1/messages/${bob.id}/read`)
+      .set('Authorization', `Bearer ${alice.token}`)
+      .send({ lastReadMessageId: firstSend.body.data.id })
       .expect(200);
     const readEv = await bobReadP;
     expect(readEv.payload.markedCount).toBe(1);
@@ -719,7 +735,13 @@ describe('Phase P2 — Authenticated Real-Time Infrastructure (Notifications, DM
     const reconnectMs = performance.now() - tRecon;
     console.info(`[P2-METRICS] RECONNECT_FRESH_TOKEN elapsed=${reconnectMs.toFixed(1)}ms`);
 
-    // Verify resumed live delivery after reconnect
+    // Verify resumed live delivery after reconnect (PD-05: set Alice messaging policy to everyone so accepted DM delivers live)
+    await request(app.getHttpServer())
+      .patch('/api/v1/privacy')
+      .set('Authorization', `Bearer ${currentToken}`)
+      .send({ whoCanMessage: 'everyone' })
+      .expect(200);
+
     const postReconnectDmP = waitForEnvelope(
       reconnectSock,
       (e) => e.type === REALTIME_EVENT_TYPES.DM_CREATED && e.payload.bodyText === 'بعد إعادة الاتصال',

@@ -68,7 +68,7 @@
 - **دلالات حالة الطلب غير الملتبسة (حل تعارض Participant vs. Peer):**
   - `viewerRequestStatus: 'accepted' | 'pending_request' | 'declined'` — حالة صف **المستخدم المشاهد نفسه** في `conversation_participants` (تكون `'pending_request'` للمستلم فقط).
   - `peerRequestState: 'accepted' | 'pending'` — حالة صف **الطرف المقابل مُنقّاة للخصوصية**: تكون `'accepted'` إن قَبِل الطرف المقابل، وتكون `'pending'` إذا كان صف الطرف المقابل `'pending_request'` **أو `'declined'`** (لا يُكشَف `'declined'` أبدًا في استجابات `GET` أو أحداث WebSocket حمايةً لخصوصية المستلم).
-  - `canSend: boolean` و`sendBlockedReason: 'MESSAGING_FRIENDS_ONLY' | 'MESSAGE_REQUEST_ACCEPTANCE_REQUIRED' | 'MESSAGE_REQUEST_PENDING_LIMIT' | 'ACCOUNT_RESTRICTED' | 'CONVERSATION_READ_ONLY' | null` — يُحسبان من الخادم مسبقًا لتمكين الواجهة من تعطيل/إخفاء مربع الكتابة قبل الكتابة (فعندما يكون `viewerRequestStatus === 'pending_request'` يُعيد الخادم `canSend: false` و`sendBlockedReason: 'MESSAGE_REQUEST_ACCEPTANCE_REQUIRED'` لأن القبول صريح فقط دون قبول تلقائي بالرد)، مع الحفاظ التام على خصوصية الرفض: عند `peer.request_status === 'declined'` يُبقي `GET` القيمة `peerRequestState: 'pending'` ولا يُعيد `'MESSAGE_REQUEST_DECLINED'` سلبًا (لا يظهر `403 MESSAGE_REQUEST_DECLINED` إلا عند محاولة `POST` فعلية؛ وتظل سياسة `friends_only` خاضعة للخيار أ أو ب في `PD-04`).
+  - `canSend: boolean` و`sendBlockedReason: 'MESSAGING_FRIENDS_ONLY' | 'MESSAGE_REQUEST_ACCEPTANCE_REQUIRED' | 'MESSAGE_REQUEST_PENDING_LIMIT' | 'ACCOUNT_RESTRICTED' | 'CONVERSATION_READ_ONLY' | null` — يُحسبان من الخادم مسبقًا لتمكين الواجهة من تعطيل/إخفاء مربع الكتابة قبل الكتابة (فعندما يكون `viewerRequestStatus === 'pending_request'` يُعيد الخادم `canSend: false` و`sendBlockedReason: 'MESSAGE_REQUEST_ACCEPTANCE_REQUIRED'` لأن القبول صريح فقط دون قبول تلقائي بالرد)، مع الحفاظ التام على خصوصية الرفض: عند `peer.request_status === 'declined'` يُبقي `GET` القيمة `peerRequestState: 'pending'` ولا يُعيد `'MESSAGE_REQUEST_DECLINED'` سلبًا (لا يظهر `403 MESSAGE_REQUEST_DECLINED` إلا عند محاولة `POST` فعلية؛ وتطبّق سياسة `friends_only` وفق الخيار «أ» المعتمد في `PD-04`).
   - `lastReadMessageIdByPeer: string | null` — تكون **`null` دائمًا** ما لم يكن `viewerRequestStatus === 'accepted' && peerRequestState === 'accepted'`.
 - **ضمانات دقة `meta.unreadCount` (حل C-04):**
   - `meta.unreadCount` = مجموع `unread_count` عبر **جميع** المحادثات ذات `viewerRequestStatus = 'accepted'` وغير المحظورة، **غير مقيد بصفحة الـ 25 أو حد 30 السابق**.
@@ -136,7 +136,7 @@
   - يُؤخذ مفتاح التكرار من `body.clientMessageId ?? req.header('idempotency-key')` (يُشترط طول 8–64 حرفًا `[a-zA-Z0-9_-]`).
   - يُنفَّذ التسلسل الدقيق التالي لضمان **رسالة واحدة، إشعار واحد، حدث واحد، واستهلاك حصة Rate Limit واحدة فقط** حتى تحت طلبات أول رسالة متزامنة لمحادثة غير موجودة بعد:
     1. **فحص Idempotency مبدئي سريع (Pre-Lock Fast Path):** إن وُجدت محادثة قائمة ومفتاح `clientMessageId` مطابق لنفس `(conversation_id, sender_user_id, client_message_id)` ← إرجاع الرسالة الأصلية فورًا بـ `200 OK` (بصفر أقفال وبصفر استهلاك حصة).
-    2. **إنشاء وقفل المحادثة والمشاركين داخل `tx`:** `INSERT INTO conversations ... ON CONFLICT (direct_pair_key) DO NOTHING` ← `SELECT ... FOR UPDATE` على المحادثة ← `INSERT INTO conversation_participants ... ON CONFLICT DO NOTHING` ← `SELECT ... ORDER BY user_id ASC FOR UPDATE` (تسلسل تام بلا Deadlock).
+    2. **إنشاء وقفل المحادثة والمشاركين داخل `tx`:** `INSERT INTO conversations ... ON CONFLICT (direct_pair_key) WHERE conversation_type = 'direct' DO NOTHING` *(شرط الفهرس الجزئي إلزامي في PostgreSQL 16 وPGlite)* ← `SELECT ... WHERE direct_pair_key = $1 AND conversation_type = 'direct' FOR UPDATE` على المحادثة ← `INSERT INTO conversation_participants ... ON CONFLICT (conversation_id, user_id) DO NOTHING` ← `SELECT ... ORDER BY user_id ASC FOR UPDATE` (تسلسل تام بلا Deadlock).
     3. **فحص Idempotency الثاني تحت قفل `FOR UPDATE` (قبل السياسات وقبل Rate Limiting):** إعادة فحص `(conversation_id, sender_user_id, client_message_id)`. عند التطابق مع رسالة أدرجها طلب متزامن فائز ← إرجاع الرسالة الأصلية فورًا بحالة **`200 OK`** بصفر استهلاك حصة، صفر إشعار، وصفر حدث.
     4. **التحقق الصارم من القبول الصريح وحدود الطلب (`R-12`):** إذا كان صف المُرسِل نفسه `viewerRequestStatus === 'pending_request'` ← **`409 MESSAGE_REQUEST_ACCEPTANCE_REQUIRED`** (**لا يوجد قبول تلقائي بالرد** حتى عبر استدعاء API مباشر). وإذا كان صف أي من الطرفين `'declined'` (وليسا صديقين) ← `403 MESSAGE_REQUEST_DECLINED`. وإذا كان صف المستلم `'pending_request'` وعدد رسائل المرسل ≥ 3 ← `403 MESSAGE_REQUEST_PENDING_LIMIT`.
     5. **فتح `SAVEPOINT sp_msg_quota_insert` + استهلاك الحصة ذريًا + `INSERT INTO messages`:** استهلاك حصص `messaging_rate_limits` بالترتيب الثابت (`msg:burst` ← `msg:hourly` ← `msg:req_daily` عند `isNewPendingRequest`) ثم إدراج الرسالة.
@@ -155,7 +155,7 @@
 **الضوابط الأمنية والذرية الإلزامية:**
 1. **التحقق الصارم للرسائل الواردة فقط (`Incoming-Message-Only Watermark`):**
    - يجب أن ينتمي `lastReadMessageId` إلى صف حقيقي في `messages` يحقق الشرط المركّب: **`conversation_id = $convId AND sender_user_id <> $readerUserId`** (رسالة **واردة** من الطرف المقابل حصرًا — **يُرفض تمرير معرّف رسالة أرسلها القارئ نفسه أو معرّف خارج المحادثة بـ `400 INVALID_READ_WATERMARK`**!).
-   - عند غياب `lastReadMessageId` في جسر `/messages/:peerUserId/read`: يختار الخادم تلقائيًا `MAX(id)` من `messages WHERE conversation_id = $convId AND sender_user_id <> $readerUserId`. وإن لم توجد أي رسائل واردة في المحادثة بعد، يعيد `200 OK` بـ `{ lastReadMessageId: "0", readAt: null, markedCount: 0, unreadCount: 0 }` دون أي كتابة أو بث.
+   - عند غياب `lastReadMessageId` في جسر `/messages/:peerUserId/read`: يختار الخادم تلقائيًا `MAX(id)` من `messages WHERE conversation_id = $convId AND sender_user_id <> $readerUserId`. وإن لم توجد محادثة قائمة بعد مع `:peerUserId` يعيد `200 OK` بـ `{ conversationId: null, peerUserId, lastReadMessageId: "0", readAt: null, markedCount: 0, unreadCount: 0 }`، وإن وُجدت المحادثة بلا رسائل واردة بعد يعيد `200 OK` بـ `{ conversationId, peerUserId, lastReadMessageId: "0", readAt: null, markedCount: 0, unreadCount: 0 }` دون أي كتابة أو بث.
 2. **أحادي الاتجاه ومقفل ضد السباق وتكراري آمن (`FOR UPDATE` + Monotonic & Idempotent):**
    - تُقفل صف القارئ في `conversation_participants` بـ `SELECT ... FOR UPDATE` داخل المعاملة `tx`.
    - إذا كان `targetId <= prev_last_read_message_id`: يُعاد `markedCount: 0` فورًا دون تحديث DB ودون بث `dm.read`.
@@ -176,12 +176,12 @@
 | **`friends_only`** | صندوق الوارد (`accepted`) | **مرفوض** (`403 MESSAGING_FRIENDS_ONLY`)* | **مرفوض** (`403 MESSAGING_FRIENDS_ONLY`) |
 | **`message_requests`** *(الافتراضي)* | صندوق الوارد (`accepted`) | صندوق الوارد (`accepted`) | **صندوق الطلبات (`pending_request`)** |
 
-*\*سلوك المحادثات التاريخية مع `friends_only` (مترابط مع قرار مالك المنتج `PD-04`):*
-- **الافتراضي الموصى به (الخيار أ — تطبيق صارم للسياسة الأحدث):** تُقيَّم `who_can_message` على إعدادات **المستلم (`target`)** بصورة غير متماثلة؛ فإذا غيّر «أ» سياسته إلى `friends_only` أو ألغى صداقته مع «ب»:
+*\*سلوك المحادثات التاريخية مع `friends_only` (قرار مالك المنتج المعتمد `PD-04 — APPROVED ✓`):*
+- **السياسة المعتمدة (الخيار أ — تطبيق صارم للسياسة الأحدث):** تُقيَّم `who_can_message` على إعدادات **المستلم (`target`)** بصورة غير متماثلة؛ فإذا غيّر «أ» سياسته إلى `friends_only` أو ألغى صداقته مع «ب»:
   - تبقى المحادثة التاريخية مرئية لـ «ب» في صندوق الوارد في وضع **قراءة فقط** (`canSend: false`, `sendBlockedReason: 'MESSAGING_FRIENDS_ONLY'`, `peerCanReceiveTyping: false`).
   - يُرفض أي `POST` جديد من «ب» بـ `403 MESSAGING_FRIENDS_ONLY` وتُحجب إشارات `dm:typing` من «ب» إلى «أ».
   - يظل `POST .../read` متاحًا لـ «ب» لتصفير أي رسائل سابقة غير مقروءة، بينما يُحكَم إرسال «أ» إلى «ب» بسياسة «ب» الخاصة (`everyone` / `message_requests` / `friends_only`).
-- **البديل المعروض لمالك المنتج في `PD-04` (الخيار ب — استثناء المحادثات المقبولة سابقًا):** إذا اختار مالك المنتج الخيار «ب»، تُعدَّل دالة وحيدة في `MessagingPolicyService.canSendToExistingConversation()` لتسمح بالاستمرار في المحادثات التي لها `request_status = 'accepted'` سابقًا حتى لو تغيرت السياسة إلى `friends_only` (مع منع بدء محادثات جديدة فقط)، دون أي تغيير في المخطط أو العقود الأخرى.
+- *(ملاحظة معمارية محفوظة: يظل البديل «ب» — استثناء المحادثات المقبولة سابقًا — محصورًا في دالة وحيدة داخل `MessagingPolicyService.canSendToExistingConversation()` إن تغيّر قرار المنتج مستقبلًا، دون أي تغيير في المخطط أو العقود الأخرى).*
 
 #### مخطط حالات طلب المراسلة (State Machine — القبول الصريح فقط `R-12`)
 
@@ -209,7 +209,7 @@ stateDiagram-v2
 - **الحظر من داخل الطلب:** يستدعي المسار الموحّد القائم `POST /api/v1/blocks/:senderId` (بدون تكرار منطق الحظر!) والذي يُطلق تلقائيًا إخلاء `bilateral_block` + `messaging.cache_purge`.
 - **منع الإغراق بالطلبات والإشعارات المكررة:**
   - حد يومي لطلبات المراسلة الجديدة: **10 مستلمين جدد / 24 ساعة** لكل مرسل (`429 MESSAGE_REQUEST_DAILY_LIMIT`).
-  - حد الرسائل قبل القبول: **3 رسائل كحد أقصى** داخل طلب معلّق قبل قبول المستلم (`403 MESSAGE_REQUEST_PENDING_LIMIT` — قابل للتعديل عبر `PD-02`).
+  - حد الرسائل قبل القبول: **3 رسائل كحد أقصى** داخل طلب معلّق قبل قبول المستلم (`403 MESSAGE_REQUEST_PENDING_LIMIT` — معتمد في `PD-02 ✓`).
   - **الإشعارات:** يُصدر إشعار `DIRECT_MESSAGE_RECEIVED` (`isRequest: true`) **مرة واحدة فقط عند الرسالة الأولى** (`isNewPendingRequest === true`)؛ ولا يصدر أي إشعار جديد للرسالتين #2 و#3 قبل القبول.
 
 ---
@@ -239,6 +239,8 @@ stateDiagram-v2
 | `MESSAGE_REQUEST_DECLINED` | `403` | تعذّر إرسال الرسالة لأن طلب المراسلة مرفوض. | محاولة إرسال بعد رفض الطلب (من أي طرف ما لم يصبحا صديقين) |
 | `MESSAGE_REQUEST_PENDING_LIMIT` | `403` | وصلت إلى الحد الأقصى للرسائل قبل قبول طلب المراسلة. | تجاوز 3 رسائل في طلب لم يُقبل بعد |
 | `MESSAGE_REQUEST_ACCEPTANCE_REQUIRED` | `409` | يجب قبول طلب المراسلة أولًا قبل الرد أو تعليم الرسائل كمقروءة. | استدعاء `POST /messages` أو `POST .../read` من المستلم على طلب مراسلة لم يُقبل بعد (`viewerRequestStatus === 'pending_request'`، أو `POST .../read` على `'declined'`) |
+| `MESSAGE_REQUEST_ALREADY_ACCEPTED` | `409` | لا يمكن رفض محادثة مقبولة بالفعل. | محاولة استدعاء `POST .../reject` على محادثة بحالة `'accepted'` (`REV-04a`) |
+| `CONVERSATION_READ_ONLY` | `403` | هذه المحادثة للقراءة فقط لأن الحساب الآخر محذوف. | محاولة إرسال رسالة جديدة في محادثة تاريخية مقبولة مع حساب بحالة `deleted_anonymized` (`PD-01` الخيار أ / `REV-02`) |
 | `ACCOUNT_RESTRICTED` | `403` | الحساب مقيد مؤقتًا عن تنفيذ عمليات الكتابة. | حساب بحالة `restricted` يحاول الإرسال |
 | `INVALID_READ_WATERMARK` | `400` | معرّف الرسالة المقروءة غير صالح لهذه المحادثة. | `lastReadMessageId` خارج المحادثة أو يعود لرسالة أرسلها القارئ نفسه |
 | `MESSAGING_RATE_LIMITED` | `429` | تم تجاوز معدل إرسال الرسائل المسموح به. يرجى المحاولة لاحقًا. | تجاوز حد الاندفاع (20 رسالة / 60 ثانية) |

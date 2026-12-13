@@ -1,8 +1,10 @@
 import { Inject, Injectable } from '@nestjs/common';
 import {
+  normalizeArabic,
   REALTIME_EVENT_TYPES,
   RealtimeCommentCreatedPayload,
   RealtimeCommentDeletedPayload,
+  RealtimeCommentUpdatedPayload,
   RealtimeReactionUpdatedPayload,
 } from '@yamna/shared';
 import { DatabaseService } from '../../kernel/database.service';
@@ -34,6 +36,8 @@ export interface ReelAuthorDto {
   isSelf: boolean;
 }
 
+export type ReelReactionType = 'like' | 'love' | 'haha' | 'wow' | 'sad' | 'angry';
+
 export interface ReelDto {
   id: string;
   author: ReelAuthorDto;
@@ -55,6 +59,7 @@ export interface ReelDto {
   savesCount: number;
   replaysCount: number;
   viewerHasLiked: boolean;
+  viewerReaction: ReelReactionType | null;
   viewerHasSaved: boolean;
   canEdit: boolean;
   canDelete: boolean;
@@ -73,9 +78,19 @@ export interface ReelCommentDto {
     avatarMediaId: string | null;
   };
   commentText: string;
+  isEdited: boolean;
+  likesCount: number;
+  reactionBreakdown: Record<ReelReactionType, number>;
+  viewerHasLiked: boolean;
+  viewerReaction: ReelReactionType | null;
+  canEdit: boolean;
   canDelete: boolean;
   createdAt: string;
   replies: ReelCommentDto[];
+}
+
+function emptyReelReactions(): Record<ReelReactionType, number> {
+  return { like: 0, love: 0, haha: 0, wow: 0, sad: 0, angry: 0 };
 }
 
 export interface ReelReportDto {
@@ -113,6 +128,7 @@ interface RawReelRow {
   author_avatar_media_id: string | number | null;
   author_visibility: 'public' | 'private';
   viewer_has_liked: boolean;
+  viewer_reaction: ReelReactionType | null;
   viewer_has_saved: boolean;
   viewer_follow_status: 'none' | 'pending' | 'active' | null;
 }
@@ -167,6 +183,7 @@ export class ReelsService {
       savesCount: Number(r.saves_count),
       replaysCount: Number(r.replays_count),
       viewerHasLiked: Boolean(r.viewer_has_liked),
+      viewerReaction: r.viewer_reaction ?? (r.viewer_has_liked ? 'like' : null),
       viewerHasSaved: Boolean(r.viewer_has_saved),
       canEdit: isSelf,
       canDelete: isSelf || viewerCanModerate,
@@ -185,6 +202,7 @@ export class ReelsService {
               u.username AS author_username, u.full_name AS author_full_name,
               u.avatar_media_id AS author_avatar_media_id, u.account_visibility AS author_visibility,
               EXISTS (SELECT 1 FROM reel_likes rl WHERE rl.reel_id = r.id AND rl.user_id = $2::bigint) AS viewer_has_liked,
+              (SELECT rl2.reaction_type FROM reel_likes rl2 WHERE rl2.reel_id = r.id AND rl2.user_id = $2::bigint) AS viewer_reaction,
               EXISTS (SELECT 1 FROM reel_saves rs WHERE rs.reel_id = r.id AND rs.user_id = $2::bigint) AS viewer_has_saved,
               (SELECT fo.status FROM follows fo
                WHERE fo.follower_user_id = $2::bigint AND fo.followed_user_id = r.author_user_id) AS viewer_follow_status
@@ -515,8 +533,10 @@ export class ReelsService {
       limit?: number;
       offset?: number;
       tag?: string;
+      audio?: string;
       creatorUsername?: string;
       savedOnly?: boolean;
+      followingOnly?: boolean;
       draftsOnly?: boolean;
     } = {},
   ): Promise<{ items: ReelDto[]; hasMore: boolean; nextOffset: number | null }> {
@@ -558,9 +578,23 @@ export class ReelsService {
       where.push(`EXISTS (SELECT 1 FROM reel_saves rs2 WHERE rs2.reel_id = r.id AND rs2.user_id = $1::bigint)`);
     }
 
+    if (opts.followingOnly && !opts.draftsOnly) {
+      where.push(
+        `(
+          EXISTS (SELECT 1 FROM follows fo3 WHERE fo3.follower_user_id = $1::bigint AND fo3.followed_user_id = r.author_user_id AND fo3.status = 'active')
+          OR EXISTS (SELECT 1 FROM friendships fr3 WHERE fr3.user_one_id = LEAST($1::bigint, r.author_user_id) AND fr3.user_two_id = GREATEST($1::bigint, r.author_user_id))
+        )`,
+      );
+    }
+
     if (opts.tag && opts.tag.trim()) {
       params.push(opts.tag.trim().replace(/^#+/, ''));
       where.push(`$${params.length} = ANY(r.hashtags)`);
+    }
+
+    if (opts.audio && opts.audio.trim()) {
+      params.push(opts.audio.trim());
+      where.push(`COALESCE(r.audio_title, 'الصوت الأصلي — ' || u.full_name) = $${params.length}`);
     }
 
     if (opts.creatorUsername && opts.creatorUsername.trim()) {
@@ -592,6 +626,7 @@ export class ReelsService {
               u.username AS author_username, u.full_name AS author_full_name,
               u.avatar_media_id AS author_avatar_media_id, u.account_visibility AS author_visibility,
               EXISTS (SELECT 1 FROM reel_likes rl WHERE rl.reel_id = r.id AND rl.user_id = $1::bigint) AS viewer_has_liked,
+              (SELECT rl2.reaction_type FROM reel_likes rl2 WHERE rl2.reel_id = r.id AND rl2.user_id = $1::bigint) AS viewer_reaction,
               EXISTS (SELECT 1 FROM reel_saves rs WHERE rs.reel_id = r.id AND rs.user_id = $1::bigint) AS viewer_has_saved,
               (SELECT fo.status FROM follows fo
                WHERE fo.follower_user_id = $1::bigint AND fo.followed_user_id = r.author_user_id) AS viewer_follow_status
@@ -618,25 +653,39 @@ export class ReelsService {
   // 3. INTERACTIONS: LIKE, SAVE, SHARE, VIEWS/TELEMETRY & NESTED COMMENTS
   // ===========================================================================
 
-  async toggleLike(auth: AuthContext, reelId: string) {
+  async toggleLike(auth: AuthContext, reelId: string, reactionType: ReelReactionType = 'like') {
     this.authz.assertAccountCanPerform(auth, 'write');
     const row = await this.assertCanViewReel(auth, reelId);
 
     return this.db.transaction(async (tx) => {
-      const existing = await tx.query(
-        `DELETE FROM reel_likes WHERE reel_id = $1::bigint AND user_id = $2::bigint RETURNING reel_id`,
+      const existing = await tx.query<{ reaction_type: ReelReactionType }>(
+        `SELECT reaction_type FROM reel_likes WHERE reel_id = $1::bigint AND user_id = $2::bigint`,
         [reelId, auth.userId],
       );
 
       let liked: boolean;
-      if (existing.rows.length > 0) {
-        liked = false;
-      } else {
+      let nextReaction: ReelReactionType | null;
+      if (existing.rows.length > 0 && existing.rows[0].reaction_type === reactionType) {
         await tx.query(
-          `INSERT INTO reel_likes (reel_id, user_id) VALUES ($1::bigint, $2::bigint) ON CONFLICT DO NOTHING`,
+          `DELETE FROM reel_likes WHERE reel_id = $1::bigint AND user_id = $2::bigint`,
           [reelId, auth.userId],
         );
+        liked = false;
+        nextReaction = null;
+      } else if (existing.rows.length > 0) {
+        await tx.query(
+          `UPDATE reel_likes SET reaction_type = $3, created_at = NOW() WHERE reel_id = $1::bigint AND user_id = $2::bigint`,
+          [reelId, auth.userId, reactionType],
+        );
         liked = true;
+        nextReaction = reactionType;
+      } else {
+        await tx.query(
+          `INSERT INTO reel_likes (reel_id, user_id, reaction_type) VALUES ($1::bigint, $2::bigint, $3) ON CONFLICT (reel_id, user_id) DO UPDATE SET reaction_type = EXCLUDED.reaction_type`,
+          [reelId, auth.userId, reactionType],
+        );
+        liked = true;
+        nextReaction = reactionType;
       }
 
       const cnt = await tx.query<{ cnt: string | number }>(
@@ -646,18 +695,24 @@ export class ReelsService {
       const likesCount = Number(cnt.rows[0].cnt);
       await tx.query(`UPDATE reels SET likes_count = $2 WHERE id = $1::bigint`, [reelId, likesCount]);
 
-      if (liked && String(row.author_user_id) !== auth.userId) {
+      if (liked && existing.rows.length === 0 && String(row.author_user_id) !== auth.userId) {
         await this.notifications.emit(
           {
             recipientUserId: String(row.author_user_id),
             actorUserId: auth.userId,
             notificationType: NOTIFICATION_TYPES.REEL_LIKED,
             category: 'reactions',
-            payload: { reelId },
+            payload: { reelId, reactionType: nextReaction },
           },
           tx,
         );
       }
+
+      const reactionAction: 'added' | 'switched' | 'removed' = !liked
+        ? 'removed'
+        : existing.rows.length > 0
+          ? 'switched'
+          : 'added';
 
       await this.eventBus.publishAfterCommit<
         'reaction.updated',
@@ -673,14 +728,14 @@ export class ReelsService {
             targetType: 'reel',
             targetId: reelId,
             reactionsCount: likesCount,
-            action: liked ? 'added' : 'removed',
+            action: reactionAction,
             actorId: auth.userId,
-            reactionType: liked ? 'like' : null,
+            reactionType: nextReaction,
           },
         },
       );
 
-      return { reelId, liked, likesCount };
+      return { reelId, liked, reactionType: nextReaction, likesCount };
     });
   }
 
@@ -720,27 +775,45 @@ export class ReelsService {
     this.authz.assertAccountCanPerform(auth, 'write');
     const row = await this.assertCanViewReel(auth, reelId);
 
-    const upd = await this.db.query<{ shares_count: number }>(
-      `UPDATE reels SET shares_count = shares_count + 1 WHERE id = $1::bigint RETURNING shares_count`,
-      [reelId],
-    );
+    const isSelf = String(row.author_user_id) === auth.userId;
+    const canCrossPost = isSelf || (row.author_visibility === 'public' && row.audience === 'public');
 
-    // Optional real cross-post to the user's feed if Reel is publicly shareable
-    let sharedPostId: string | null = null;
-    if (opts.crossPostToFeed && row.author_visibility === 'public' && row.audience === 'public') {
-      const text =
-        (opts.caption ? `${opts.caption.trim()}\n\n` : '') +
-        `🎬 مشاركة ريلز من @${row.author_username}${row.caption ? `: ${row.caption.slice(0, 140)}` : ''}`;
-      const pIns = await this.db.query<{ id: string | number }>(
-        `INSERT INTO posts (author_user_id, body_text, post_type, audience, status)
-         VALUES ($1, $2, 'text', 'public', 'published')
-         RETURNING id`,
-        [auth.userId, text],
+    return this.db.transaction(async (tx) => {
+      const upd = await tx.query<{ shares_count: number }>(
+        `UPDATE reels SET shares_count = shares_count + 1 WHERE id = $1::bigint RETURNING shares_count`,
+        [reelId],
       );
-      sharedPostId = String(pIns.rows[0].id);
-    }
 
-    return { reelId, sharesCount: Number(upd.rows[0].shares_count), sharedPostId };
+      // Cross-post the FULL playable Reel video (attached via post_media) to the user's feed
+      let sharedPostId: string | null = null;
+      if (opts.crossPostToFeed && canCrossPost) {
+        const text =
+          (opts.caption ? `${opts.caption.trim()}\n\n` : '') +
+          `🎬 مشاركة ريلز من @${row.author_username}${row.caption ? `: ${row.caption.slice(0, 200)}` : ''}`;
+        const postAudience: PostAudience = isSelf ? row.audience : 'public';
+        const pIns = await tx.query<{ id: string | number }>(
+          `INSERT INTO posts (author_user_id, body_text, body_normalized_ar, post_type, audience, status)
+           VALUES ($1::bigint, $2, $3, 'media', $4, 'published')
+           RETURNING id`,
+          [auth.userId, text, normalizeArabic(text), postAudience],
+        );
+        sharedPostId = String(pIns.rows[0].id);
+
+        await tx.query(
+          `INSERT INTO post_media (post_id, media_asset_id, sort_order)
+           VALUES ($1::bigint, $2::bigint, 0)
+           ON CONFLICT DO NOTHING`,
+          [sharedPostId, String(row.video_media_id)],
+        );
+      }
+
+      return {
+        reelId,
+        sharesCount: Number(upd.rows[0].shares_count),
+        sharedPostId,
+        videoMediaId: String(row.video_media_id),
+      };
+    });
   }
 
   async recordView(
@@ -806,12 +879,16 @@ export class ReelsService {
       user_id: string | number;
       parent_comment_id: string | number | null;
       comment_text: string;
+      is_edited: boolean;
+      likes_count: number;
+      viewer_reaction: ReelReactionType | null;
       created_at: string | Date;
       username: string;
       full_name: string;
       avatar_media_id: string | number | null;
     }>(
-      `SELECT c.id, c.reel_id, c.user_id, c.parent_comment_id, c.comment_text, c.created_at,
+      `SELECT c.id, c.reel_id, c.user_id, c.parent_comment_id, c.comment_text, c.is_edited, c.likes_count, c.created_at,
+              (SELECT rcl.reaction_type FROM reel_comment_likes rcl WHERE rcl.comment_id = c.id AND rcl.user_id = $2::bigint) AS viewer_reaction,
               u.username, u.full_name, u.avatar_media_id
        FROM reel_comments c
        JOIN users u ON u.id = c.user_id
@@ -824,13 +901,40 @@ export class ReelsService {
       [reelId, auth.userId],
     );
 
+    const commentIds = res.rows.map((r) => String(r.id));
+    const breakdownByCommentId = new Map<string, Record<ReelReactionType, number>>();
+    if (commentIds.length > 0) {
+      const bdRes = await this.db.query<{
+        comment_id: string | number;
+        reaction_type: ReelReactionType;
+        cnt: string | number;
+      }>(
+        `SELECT comment_id, reaction_type, COUNT(*)::int AS cnt
+         FROM reel_comment_likes
+         WHERE comment_id = ANY($1::bigint[])
+         GROUP BY comment_id, reaction_type`,
+        [commentIds],
+      );
+      for (const bRow of bdRes.rows) {
+        const cid = String(bRow.comment_id);
+        let bd = breakdownByCommentId.get(cid);
+        if (!bd) {
+          bd = emptyReelReactions();
+          breakdownByCommentId.set(cid, bd);
+        }
+        bd[bRow.reaction_type] = Number(bRow.cnt);
+      }
+    }
+
     const mapById = new Map<string, ReelCommentDto>();
     const roots: ReelCommentDto[] = [];
     const isMod = this.canModerate(auth);
 
     for (const r of res.rows) {
+      const cid = String(r.id);
+      const viewerReaction = r.viewer_reaction ?? null;
       const dto: ReelCommentDto = {
-        id: String(r.id),
+        id: cid,
         reelId: String(r.reel_id),
         parentCommentId: r.parent_comment_id !== null ? String(r.parent_comment_id) : null,
         author: {
@@ -840,6 +944,12 @@ export class ReelsService {
           avatarMediaId: r.avatar_media_id !== null ? String(r.avatar_media_id) : null,
         },
         commentText: r.comment_text,
+        isEdited: Boolean(r.is_edited),
+        likesCount: Number(r.likes_count ?? 0),
+        reactionBreakdown: breakdownByCommentId.get(cid) ?? emptyReelReactions(),
+        viewerHasLiked: Boolean(viewerReaction),
+        viewerReaction,
+        canEdit: String(r.user_id) === auth.userId,
         canDelete: String(r.user_id) === auth.userId || reelOwnerId === auth.userId || isMod,
         createdAt: new Date(r.created_at).toISOString(),
         replies: [],
@@ -876,9 +986,15 @@ export class ReelsService {
     );
 
     const ins = await this.db.transaction(async (tx) => {
+      let parentAuthorId: string | null = null;
       if (input.parentCommentId) {
-        const pRes = await tx.query<{ reel_id: string | number; parent_comment_id: string | number | null; status: string }>(
-          `SELECT reel_id, parent_comment_id, status FROM reel_comments WHERE id = $1::bigint`,
+        const pRes = await tx.query<{
+          reel_id: string | number;
+          user_id: string | number;
+          parent_comment_id: string | number | null;
+          status: string;
+        }>(
+          `SELECT reel_id, user_id, parent_comment_id, status FROM reel_comments WHERE id = $1::bigint`,
           [input.parentCommentId],
         );
         if (pRes.rows.length === 0 || pRes.rows[0].status !== 'active' || String(pRes.rows[0].reel_id) !== reelId) {
@@ -891,6 +1007,7 @@ export class ReelsService {
             'الردود متاحة حتى مستويين فقط.',
           );
         }
+        parentAuthorId = String(pRes.rows[0].user_id);
       }
 
       const created = await tx.query<{ id: string | number; created_at: string | Date }>(
@@ -901,14 +1018,27 @@ export class ReelsService {
       );
       await tx.query(`UPDATE reels SET comments_count = comments_count + 1 WHERE id = $1::bigint`, [reelId]);
 
-      if (String(row.author_user_id) !== auth.userId) {
+      const newCommentId = String(created.rows[0].id);
+      if (parentAuthorId && parentAuthorId !== auth.userId) {
+        await this.notifications.emit(
+          {
+            recipientUserId: parentAuthorId,
+            actorUserId: auth.userId,
+            notificationType: NOTIFICATION_TYPES.REEL_COMMENTED,
+            category: 'comments',
+            payload: { reelId, commentId: newCommentId },
+          },
+          tx,
+        );
+      }
+      if (String(row.author_user_id) !== auth.userId && String(row.author_user_id) !== parentAuthorId) {
         await this.notifications.emit(
           {
             recipientUserId: String(row.author_user_id),
             actorUserId: auth.userId,
             notificationType: NOTIFICATION_TYPES.REEL_COMMENTED,
             category: 'comments',
-            payload: { reelId, commentId: String(created.rows[0].id) },
+            payload: { reelId, commentId: newCommentId },
           },
           tx,
         );
@@ -923,10 +1053,10 @@ export class ReelsService {
         { rooms: [DomainEventBus.reelRoom(reelId)] },
         {
           type: REALTIME_EVENT_TYPES.COMMENT_CREATED,
-          entityId: String(created.rows[0].id),
+          entityId: newCommentId,
           actorId: auth.userId,
           payload: {
-            commentId: String(created.rows[0].id),
+            commentId: newCommentId,
             postId: reelId,
             parentCommentId: input.parentCommentId ?? null,
             authorId: auth.userId,
@@ -955,10 +1085,223 @@ export class ReelsService {
         avatarMediaId: author.avatarMediaId,
       },
       commentText: input.commentText,
+      isEdited: false,
+      likesCount: 0,
+      reactionBreakdown: emptyReelReactions(),
+      viewerHasLiked: false,
+      viewerReaction: null,
+      canEdit: true,
       canDelete: true,
       createdAt: new Date(ins.created_at).toISOString(),
       replies: [],
     };
+  }
+
+  async editComment(
+    auth: AuthContext,
+    commentId: string,
+    input: { commentText: string },
+  ): Promise<ReelCommentDto> {
+    this.authz.assertAccountCanPerform(auth, 'write');
+    const preRes = await this.db.query<{
+      id: string | number;
+      reel_id: string | number;
+      user_id: string | number;
+      status: string;
+    }>(`SELECT id, reel_id, user_id, status FROM reel_comments WHERE id = $1::bigint`, [commentId]);
+
+    if (preRes.rows.length === 0 || preRes.rows[0].status !== 'active') {
+      throw Errors.notFound('Comment not found.', 'التعليق غير موجود.');
+    }
+    if (String(preRes.rows[0].user_id) !== auth.userId) {
+      throw Errors.forbidden(
+        'COMMENT_EDIT_FORBIDDEN',
+        'Only the comment author can edit this comment.',
+        'يحق لكاتب التعليق فقط تعديل هذا التعليق.',
+      );
+    }
+    await this.assertCanViewReel(auth, String(preRes.rows[0].reel_id));
+
+    const updated = await this.db.transaction(async (tx) => {
+      const updRes = await tx.query<{
+        id: string | number;
+        reel_id: string | number;
+        parent_comment_id: string | number | null;
+        comment_text: string;
+        likes_count: number;
+        created_at: string | Date;
+      }>(
+        `UPDATE reel_comments
+         SET comment_text = $2, is_edited = TRUE, updated_at = NOW()
+         WHERE id = $1::bigint AND status = 'active'
+         RETURNING id, reel_id, parent_comment_id, comment_text, likes_count, created_at`,
+        [commentId, input.commentText],
+      );
+      const bdRes = await tx.query<{ reaction_type: ReelReactionType; cnt: string | number }>(
+        `SELECT reaction_type, COUNT(*)::int AS cnt
+         FROM reel_comment_likes
+         WHERE comment_id = $1::bigint
+         GROUP BY reaction_type`,
+        [commentId],
+      );
+      const breakdown = emptyReelReactions();
+      for (const bRow of bdRes.rows) {
+        breakdown[bRow.reaction_type] = Number(bRow.cnt);
+      }
+      const vrRes = await tx.query<{ reaction_type: ReelReactionType }>(
+        `SELECT reaction_type FROM reel_comment_likes
+         WHERE comment_id = $1::bigint AND user_id = $2::bigint`,
+        [commentId, auth.userId],
+      );
+      await this.eventBus.publishAfterCommit<'comment.updated', RealtimeCommentUpdatedPayload>(
+        tx,
+        { rooms: [DomainEventBus.reelRoom(String(updRes.rows[0].reel_id))] },
+        {
+          type: REALTIME_EVENT_TYPES.COMMENT_UPDATED,
+          entityId: commentId,
+          actorId: auth.userId,
+          payload: {
+            commentId,
+            postId: String(updRes.rows[0].reel_id),
+            authorId: auth.userId,
+            commentText: updRes.rows[0].comment_text,
+            isEdited: true,
+            updatedAt: new Date().toISOString(),
+            targetType: 'reel',
+          },
+        },
+      );
+
+      return {
+        row: updRes.rows[0],
+        breakdown,
+        viewerReaction: vrRes.rows[0]?.reaction_type ?? null,
+      };
+    });
+
+    const author = (await this.rebac.findUserById(auth.userId))!;
+    return {
+      id: String(updated.row.id),
+      reelId: String(updated.row.reel_id),
+      parentCommentId: updated.row.parent_comment_id !== null ? String(updated.row.parent_comment_id) : null,
+      author: {
+        id: author.id,
+        username: author.username,
+        fullName: author.fullName,
+        avatarMediaId: author.avatarMediaId,
+      },
+      commentText: updated.row.comment_text,
+      isEdited: true,
+      likesCount: Number(updated.row.likes_count ?? 0),
+      reactionBreakdown: updated.breakdown,
+      viewerHasLiked: Boolean(updated.viewerReaction),
+      viewerReaction: updated.viewerReaction,
+      canEdit: true,
+      canDelete: true,
+      createdAt: new Date(updated.row.created_at).toISOString(),
+      replies: [],
+    };
+  }
+
+  async toggleCommentLike(
+    auth: AuthContext,
+    commentId: string,
+    reactionType: ReelReactionType = 'like',
+  ) {
+    this.authz.assertAccountCanPerform(auth, 'write');
+    const cRes = await this.db.query<{ reel_id: string | number; status: string }>(
+      `SELECT reel_id, status FROM reel_comments WHERE id = $1::bigint`,
+      [commentId],
+    );
+    if (cRes.rows.length === 0 || cRes.rows[0].status !== 'active') {
+      throw Errors.notFound('Comment not found.', 'التعليق غير موجود.');
+    }
+    await this.assertCanViewReel(auth, String(cRes.rows[0].reel_id));
+
+    return this.db.transaction(async (tx) => {
+      const existing = await tx.query<{ reaction_type: ReelReactionType }>(
+        `SELECT reaction_type FROM reel_comment_likes
+         WHERE comment_id = $1::bigint AND user_id = $2::bigint
+         FOR UPDATE`,
+        [commentId, auth.userId],
+      );
+
+      let liked: boolean;
+      let nextReaction: ReelReactionType | null;
+      if (existing.rows.length > 0 && existing.rows[0].reaction_type === reactionType) {
+        await tx.query(
+          `DELETE FROM reel_comment_likes WHERE comment_id = $1::bigint AND user_id = $2::bigint`,
+          [commentId, auth.userId],
+        );
+        liked = false;
+        nextReaction = null;
+      } else if (existing.rows.length > 0) {
+        await tx.query(
+          `UPDATE reel_comment_likes SET reaction_type = $3
+           WHERE comment_id = $1::bigint AND user_id = $2::bigint`,
+          [commentId, auth.userId, reactionType],
+        );
+        liked = true;
+        nextReaction = reactionType;
+      } else {
+        await tx.query(
+          `INSERT INTO reel_comment_likes (comment_id, user_id, reaction_type)
+           VALUES ($1::bigint, $2::bigint, $3)`,
+          [commentId, auth.userId, reactionType],
+        );
+        liked = true;
+        nextReaction = reactionType;
+      }
+
+      const cnt = await tx.query<{ cnt: string | number }>(
+        `SELECT COUNT(*) AS cnt FROM reel_comment_likes WHERE comment_id = $1::bigint`,
+        [commentId],
+      );
+      const likesCount = Number(cnt.rows[0].cnt);
+      await tx.query(`UPDATE reel_comments SET likes_count = $2 WHERE id = $1::bigint`, [commentId, likesCount]);
+
+      const bdRes = await tx.query<{ reaction_type: ReelReactionType; cnt: string | number }>(
+        `SELECT reaction_type, COUNT(*)::int AS cnt
+         FROM reel_comment_likes
+         WHERE comment_id = $1::bigint
+         GROUP BY reaction_type`,
+        [commentId],
+      );
+      const reactionBreakdown = emptyReelReactions();
+      for (const bRow of bdRes.rows) {
+        reactionBreakdown[bRow.reaction_type] = Number(bRow.cnt);
+      }
+
+      const reelIdStr = String(cRes.rows[0].reel_id);
+      const commentAction: 'added' | 'switched' | 'removed' = !liked
+        ? 'removed'
+        : existing.rows.length > 0
+          ? 'switched'
+          : 'added';
+
+      await this.eventBus.publishAfterCommit<'reaction.updated', RealtimeReactionUpdatedPayload>(
+        tx,
+        { rooms: [DomainEventBus.reelRoom(reelIdStr)] },
+        {
+          type: REALTIME_EVENT_TYPES.REACTION_UPDATED,
+          entityId: commentId,
+          actorId: auth.userId,
+          payload: {
+            targetType: 'comment',
+            parentType: 'reel',
+            targetId: commentId,
+            postId: reelIdStr,
+            reactionsCount: likesCount,
+            reactionBreakdown: { ...reactionBreakdown } as Record<string, number>,
+            action: commentAction,
+            actorId: auth.userId,
+            reactionType: nextReaction,
+          },
+        },
+      );
+
+      return { commentId, liked, viewerReaction: nextReaction, likesCount, reactionBreakdown };
+    });
   }
 
   async deleteComment(auth: AuthContext, commentId: string) {

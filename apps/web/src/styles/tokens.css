@@ -12,31 +12,31 @@
   --yamna-primary-light: #F9E9EE;    /* Soft Burgundy — Active Row Fill & Soft Pills */
   --yamna-primary-subtle: #FFF5F7;   /* Subtle Burgundy Background — Unread / Highlight */
 
-  /* 2. Neutral Surfaces & Typography Ink */
-  --yamna-surface: #FFFFFF;          /* Pure White — Cards, Topbar, Sidebar, Modals */
-  --yamna-bg: #F8F8F9;               /* Secondary Background — Calm Canvas */
-  --yamna-surface-subtle: #F3F3F5;   /* Subtle Inputs, Search Pill & Table Headers */
-  --yamna-surface-hover: #ECECEF;    /* Clean Interactive Hover Fill */
-  --yamna-text-primary: #252525;     /* Primary Ink */
-  --yamna-text-secondary: #777777;   /* Secondary Ink */
-  --yamna-text-muted: #A0A0A0;       /* Muted Captions & Timestamps */
-  --yamna-border: #EEEEF0;           /* Subtle Hairline Border */
-  --yamna-border-subtle: #F2F2F4;    /* Internal Card Dividers */
+  /* 2. Neutral Surfaces & Typography Ink (Facebook Comet Canvas Parity) */
+  --yamna-surface: #FFFFFF;          /* Pure White — Cards, Topbar, Modals */
+  --yamna-bg: #F0F2F5;               /* Signature Facebook Comet Light Gray Canvas */
+  --yamna-surface-subtle: #F0F2F5;   /* Pill Inputs, Search Bar & Soft Surfaces */
+  --yamna-surface-hover: #E4E6EB;    /* Crisp Interactive Circular & Row Hover Fill */
+  --yamna-text-primary: #050505;     /* Primary Ink */
+  --yamna-text-secondary: #65676B;   /* Secondary Ink */
+  --yamna-text-muted: #8A8D91;       /* Muted Captions & Timestamps */
+  --yamna-border: #CED0D4;           /* Clean Rail Dividers & Hairline Borders */
+  --yamna-border-subtle: #E4E6EB;    /* Internal Card Dividers */
 
   /* 3. Semantic Status Colors */
-  --yamna-success: #269B62;          /* Success, Online Dots & Verified */
+  --yamna-success: #31A24C;          /* Success, Online Dots & Verified */
   --yamna-success-soft: #E8F6EF;
-  --yamna-accent-gold: #E5A83B;      /* Warning & Governance Accent */
+  --yamna-accent-gold: #F7B928;      /* Warning & Governance Accent */
   --yamna-accent-gold-soft: #FDF5E2;
-  --yamna-danger: #D62839;           /* Error & Destructive Actions */
+  --yamna-danger: #E41E3F;           /* Error & Destructive Actions */
   --yamna-danger-dark: #900A2E;
   --yamna-danger-soft: #FCE8EB;
 
   /* 4. Elevation & Focus Rings */
-  --yamna-shadow-xs: 0 1px 2px rgba(37, 37, 37, 0.04);
-  --yamna-shadow-sm: 0 1px 4px rgba(37, 37, 37, 0.055), 0 1px 2px rgba(37, 37, 37, 0.03);
-  --yamna-shadow-md: 0 6px 18px rgba(37, 37, 37, 0.09), 0 2px 6px rgba(37, 37, 37, 0.04);
-  --yamna-shadow-lg: 0 14px 32px rgba(37, 37, 37, 0.14), 0 4px 12px rgba(37, 37, 37, 0.06);
+  --yamna-shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.08);
+  --yamna-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.1), 0 0 1px rgba(0, 0, 0, 0.04);
+  --yamna-shadow-md: 0 6px 18px rgba(0, 0, 0, 0.12), 0 2px 6px rgba(0, 0, 0, 0.05);
+  --yamna-shadow-lg: 0 12px 28px rgba(0, 0, 0, 0.2), 0 2px 4px rgba(0, 0, 0, 0.1);
   --yamna-focus-ring: 0 0 0 3px rgba(178, 13, 58, 0.2);
 
   /* 5. Radii Scale */
@@ -72,12 +72,12 @@
   /* 9. Unified Responsive Layout Dimensions */
   --yamna-topbar-h: 56px;
   --yamna-mobile-nav-h: 58px;
-  --yamna-sidebar-expanded: 248px;
+  --yamna-sidebar-expanded: 280px;
   --yamna-sidebar-compact: 74px;
-  --yamna-endrail-w: 292px;
+  --yamna-endrail-w: 300px;
   --yamna-safe-bottom: env(safe-area-inset-bottom, 0px);
   --yamna-touch-min: 44px;
-  --yamna-max-w: 1440px;
+  --yamna-max-w: 1480px;
 
   /* 10. Arabic-First Typography Stack */
   --yamna-font: 'IBM Plex Sans Arabic', 'Segoe UI', Tahoma, 'Noto Sans Arabic', system-ui, -apple-system, sans-serif;
@@ -86,29 +86,29 @@
 
 @media (min-width: 768px) {
   :root {
-    --yamna-topbar-h: 64px;
+    --yamna-topbar-h: 56px;
   }
 }
 
 @media (min-width: 1920px) {
   :root {
-    --yamna-max-w: 1520px;
+    --yamna-max-w: 1580px;
   }
 }
 
 /* ============================================================================
- * Dark Mode Semantic Tokens ([data-theme="dark"])
+ * Dark Mode Semantic Tokens ([data-theme="dark"] — Facebook Comet Dark)
  * ============================================================================ */
 [data-theme='dark'] {
-  --yamna-bg: #121316;
-  --yamna-surface: #1B1D22;
-  --yamna-surface-subtle: #24272E;
-  --yamna-surface-hover: #2E323B;
-  --yamna-text-primary: #F2F3F5;
-  --yamna-text-secondary: #A4A9B3;
-  --yamna-text-muted: #787D87;
-  --yamna-border: #2C3039;
-  --yamna-border-subtle: #242730;
+  --yamna-bg: #18191A;
+  --yamna-surface: #242526;
+  --yamna-surface-subtle: #3A3B3C;
+  --yamna-surface-hover: #4E4F50;
+  --yamna-text-primary: #E4E6EB;
+  --yamna-text-secondary: #B0B3B8;
+  --yamna-text-muted: #8A8D91;
+  --yamna-border: #3E4042;
+  --yamna-border-subtle: #323436;
   --yamna-primary-light: rgba(178, 13, 58, 0.24);
   --yamna-primary-subtle: rgba(178, 13, 58, 0.14);
   --yamna-success-soft: rgba(38, 155, 98, 0.2);

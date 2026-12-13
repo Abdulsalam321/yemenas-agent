@@ -40,7 +40,10 @@ export interface MediaStreamTicketDto {
 
 export interface AuthorizedMediaStreamResource {
   mediaId: string;
+  mediaType: 'image' | 'video' | 'audio' | 'document';
+  scope: 'general' | 'chat';
   mimeType: string;
+  originalFilename: string | null;
   totalLength: number;
   openStream: (range?: ByteRangeOptions) => fs.ReadStream;
 }
@@ -49,8 +52,12 @@ interface MediaAssetRow {
   id: string | number;
   owner_user_id: string | number;
   storage_key: string;
-  media_type: 'image' | 'video';
+  media_type: 'image' | 'video' | 'audio' | 'document';
   mime_type: string;
+  original_filename?: string | null;
+  scope?: 'general' | 'chat';
+  scan_status?: 'not_required' | 'pending' | 'scanning' | 'clean' | 'quarantined' | 'scan_failed';
+  thumbnail_storage_key?: string | null;
   file_size_bytes: string | number;
   duration_seconds: number | null;
   exif_stripped: boolean;
@@ -73,7 +80,7 @@ export class MediaService {
     return {
       id,
       ownerUserId: String(row.owner_user_id),
-      mediaType: row.media_type,
+      mediaType: (row.media_type === 'video' ? 'video' : 'image'),
       mimeType: row.mime_type,
       fileSizeBytes: Number(row.file_size_bytes),
       durationSeconds: row.duration_seconds,
@@ -206,7 +213,8 @@ export class MediaService {
     this.authz.assertAccountCanPerform(auth, 'read');
 
     const res = await this.db.query<MediaAssetRow>(
-      `SELECT id, owner_user_id, storage_key, media_type, mime_type,
+      `SELECT id, owner_user_id, storage_key, media_type, mime_type, original_filename,
+              scope, scan_status, thumbnail_storage_key,
               file_size_bytes, duration_seconds, exif_stripped, created_at
        FROM media_assets
        WHERE id = $1`,
@@ -217,6 +225,62 @@ export class MediaService {
     }
     const asset = res.rows[0];
     const isOwner = String(asset.owner_user_id) === auth.userId;
+
+    // CHAT-DEC-12 Option A: Strictly fail-closed quarantine-then-scan check for ALL chat-scoped assets
+    if (asset.scope === 'chat') {
+      if (asset.scan_status === 'pending' || asset.scan_status === 'scanning') {
+        throw Errors.conflict(
+          'MEDIA_SCAN_PENDING',
+          'Chat attachment is still being scanned for malware.',
+          'جاري فحص المرفق للتحقق من خلوه من البرمجيات الخبيثة.',
+        );
+      }
+      if (asset.scan_status === 'quarantined') {
+        throw Errors.conflict(
+          'MEDIA_QUARANTINED',
+          'Chat attachment was quarantined due to a security threat.',
+          'تم عزل المرفق بسبب تهديد أمني.',
+        );
+      }
+      if (asset.scan_status !== 'clean') {
+        throw Errors.conflict(
+          'MEDIA_SCAN_FAILED',
+          'Chat attachment failed malware scanning and cannot be downloaded.',
+          'تعذر إتمام فحص أمان المرفق ولا يمكن تنزيله.',
+        );
+      }
+
+      if (!isOwner) {
+        // Verify viewer is an active non-blocked participant in a conversation containing a visible message with this attachment
+        const chatAccessRes = await this.db.query<{ peer_user_id: string | number }>(
+          `SELECT cp.peer_user_id
+           FROM message_attachments ma
+           JOIN messages m ON m.id = ma.message_id
+           JOIN conversation_participants cp
+             ON cp.conversation_id = m.conversation_id AND cp.user_id = $2::bigint
+           WHERE ma.media_asset_id = $1::bigint
+             AND m.deleted_for_everyone_at IS NULL
+             AND NOT EXISTS (
+               SELECT 1 FROM message_deletions md
+               WHERE md.message_id = m.id AND md.user_id = $2::bigint
+             )
+           LIMIT 5`,
+          [mediaId, auth.userId],
+        );
+        let chatAuthorized = false;
+        for (const row of chatAccessRes.rows) {
+          const blocked = await this.rebac.isBlockedEitherWay(auth.userId, String(row.peer_user_id));
+          if (!blocked) {
+            chatAuthorized = true;
+            break;
+          }
+        }
+        if (!chatAuthorized) {
+          throw Errors.notFound('Media asset not found.', 'الملف المطلوب غير موجود.');
+        }
+      }
+      return asset;
+    }
 
     if (!isOwner) {
       // Check if attached to at least one post visible to the viewer under ReBAC
@@ -345,9 +409,33 @@ export class MediaService {
 
     return {
       mediaId: String(asset.id),
+      mediaType: asset.media_type,
+      scope: asset.scope ?? 'general',
       mimeType: asset.mime_type,
+      originalFilename: asset.original_filename ?? null,
       totalLength: stat.size,
       openStream: (range?: ByteRangeOptions) => this.storage.createReadStream(asset.storage_key, range),
+    };
+  }
+
+  async getAuthorizedThumbnailResource(auth: AuthContext, mediaId: string): Promise<AuthorizedMediaStreamResource> {
+    const asset = await this.authorizeMediaAsset(auth, mediaId);
+    const key = asset.thumbnail_storage_key;
+    if (!key) {
+      throw Errors.notFound('Thumbnail not available for this asset.', 'الصورة المصغرة غير متوفرة لهذا الملف.');
+    }
+    const stat = await this.storage.statObject(key);
+    if (!stat) {
+      throw Errors.notFound('Thumbnail missing in storage.', 'تعذر العثور على الصورة المصغرة في التخزين.');
+    }
+    return {
+      mediaId: String(asset.id),
+      mediaType: 'image',
+      scope: asset.scope ?? 'general',
+      mimeType: asset.mime_type,
+      originalFilename: asset.original_filename ?? null,
+      totalLength: stat.size,
+      openStream: (range?: ByteRangeOptions) => this.storage.createReadStream(key, range),
     };
   }
 

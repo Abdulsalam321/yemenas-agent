@@ -3,7 +3,7 @@
 **الوثيقة:** `docs/engineering/messaging/05_UI_UX_SPECIFICATION.md`  
 **المرحلة:** `COMMAND 01 — YAMNA MESSAGING ARCHITECTURE & PRODUCT DESIGN`  
 **المرجع الإلزامي:** [`01_BASELINE_AUDIT.md`](file:///c:/xampp/htdocs/the%20end/docs/engineering/messaging/01_BASELINE_AUDIT.md)، [`packages/shared/src/design-tokens.ts`](file:///c:/xampp/htdocs/the%20end/packages/shared/src/design-tokens.ts)  
-**الوضع:** مواصفات تصميم فقط — **لم يُنفَّذ أي اختبار بصري حي عبر المتصفح بعد** (بسبب عدم توفر `chrome_devtools` MCP؛ راجع القسم 6).
+**الوضع:** مواصفات تصميم فقط — **لم تبدأ أعمال الواجهة الأمامية في المرحلة 2A، ولم يُنفَّذ أي اختبار بصري حي عبر المتصفح بعد** (تبقى البوابة `0C` إلزامية قبل بدء `Phase 2D` بسبب عدم توفر `chrome_devtools` MCP؛ راجع القسم 6).
 
 ---
 

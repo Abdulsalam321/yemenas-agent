@@ -3,13 +3,15 @@ import {
   REALTIME_EVENT_TYPES,
   RealtimeCommentCreatedPayload,
   RealtimeCommentDeletedPayload,
+  RealtimeCommentUpdatedPayload,
   RealtimeFeedNewAvailablePayload,
   RealtimePostAudienceChangedPayload,
   RealtimePostDeletedPayload,
+  RealtimePostSharedPayload,
   RealtimePostUpdatedPayload,
   RealtimeReactionUpdatedPayload,
 } from '@yamna/shared';
-import { DatabaseService } from '../../kernel/database.service';
+import { DatabaseService, DbExecutor } from '../../kernel/database.service';
 import { Errors } from '../../kernel/errors';
 import { RateLimitService } from '../../kernel/rate-limit.service';
 import { AuthContext } from '../../kernel/request-context';
@@ -22,7 +24,8 @@ import { NotificationsService } from '../notifications/notifications.service';
 import { NOTIFICATION_TYPES } from '../notifications/notification-types';
 import { DomainEventBus } from '../realtime/domain-event-bus.service';
 import { PresenceRegistryService } from '../realtime/presence-registry.service';
-import { ChronologicalFeedStrategy } from './feed.strategy';
+import { ChronologicalFeedStrategy, FeedMode, InterestRankedFeedStrategy } from './feed.strategy';
+import { classifyPostTopics, INTEREST_TOPICS, VALID_INTEREST_SLUGS } from './interest-taxonomy';
 
 export type ReactionType = 'like' | 'love' | 'haha' | 'wow' | 'sad' | 'angry';
 
@@ -78,6 +81,9 @@ export interface PostDto {
   canEdit: boolean;
   canDelete: boolean;
   canShare: boolean;
+  matchedTopics?: string[];
+  interestReasonAr?: string | null;
+  interestReasonEn?: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -88,8 +94,11 @@ export interface CommentDto {
   parentCommentId: string | null;
   author: { id: string; username: string; fullName: string; avatarMediaId: string | null };
   commentText: string;
+  isEdited: boolean;
   reactionsCount: number;
+  reactionBreakdown: ReactionSummary;
   viewerReaction: ReactionType | null;
+  canEdit: boolean;
   canDelete: boolean;
   createdAt: string;
   replies: CommentDto[];
@@ -130,6 +139,7 @@ export class ContentService {
     @Inject(RebacService) private readonly rebac: RebacService,
     @Inject(RateLimitService) private readonly rateLimiter: RateLimitService,
     @Inject(ChronologicalFeedStrategy) private readonly feedStrategy: ChronologicalFeedStrategy,
+    @Inject(InterestRankedFeedStrategy) private readonly interestFeedStrategy: InterestRankedFeedStrategy,
     @Inject(NotificationsService) private readonly notifications: NotificationsService,
     @Inject(DomainEventBus) private readonly eventBus: DomainEventBus,
     @Inject(PresenceRegistryService) private readonly presence: PresenceRegistryService,
@@ -269,7 +279,26 @@ export class ContentService {
       }
 
       if (resolvedSharedId) {
-        await tx.query(`UPDATE posts SET shares_count = shares_count + 1 WHERE id = $1`, [resolvedSharedId]);
+        const shUpd = await tx.query<{ shares_count: number }>(
+          `UPDATE posts SET shares_count = shares_count + 1 WHERE id = $1 RETURNING shares_count`,
+          [resolvedSharedId],
+        );
+        const sharesCount = Number(shUpd.rows[0]?.shares_count ?? 1);
+        await this.eventBus.publishAfterCommit<'post.shared', RealtimePostSharedPayload>(
+          tx,
+          { rooms: [DomainEventBus.postRoom(resolvedSharedId)] },
+          {
+            type: REALTIME_EVENT_TYPES.POST_SHARED,
+            entityId: resolvedSharedId,
+            actorId: auth.userId,
+            payload: {
+              postId: resolvedSharedId,
+              sharesCount,
+              actorId: auth.userId,
+            },
+          },
+        );
+        await this.reinforceUserInterestsFromPost(tx, auth.userId, resolvedSharedId, 2.5);
       }
 
       // Publish feed.new_available ONLY to currently connected, ReBAC-eligible friends/followers after COMMIT
@@ -471,15 +500,27 @@ export class ContentService {
       const res = await tx.query<{
         id: string | number;
         author_user_id: string | number;
+        group_id: string | number | null;
         shared_post_id: string | number | null;
         status: string;
-      }>(`SELECT id, author_user_id, shared_post_id, status FROM posts WHERE id = $1 FOR UPDATE`, [postId]);
+      }>(`SELECT id, author_user_id, group_id, shared_post_id, status FROM posts WHERE id = $1 FOR UPDATE`, [postId]);
 
       if (res.rows.length === 0 || res.rows[0].status === 'deleted_by_author' || res.rows[0].status === 'deleted_by_moderation') {
         throw Errors.notFound('Post not found.', 'المنشور غير موجود.');
       }
       const post = res.rows[0];
-      if (String(post.author_user_id) !== auth.userId) {
+      let canDelete = String(post.author_user_id) === auth.userId;
+      if (!canDelete && post.group_id) {
+        const staffRes = await tx.query<{ member_role: string }>(
+          `SELECT member_role FROM group_memberships
+           WHERE group_id = $1 AND user_id = $2 AND membership_status = 'active'`,
+          [String(post.group_id), auth.userId],
+        );
+        if (staffRes.rows.length > 0 && ['admin', 'moderator'].includes(staffRes.rows[0].member_role)) {
+          canDelete = true;
+        }
+      }
+      if (!canDelete) {
         throw Errors.forbidden('POST_DELETE_FORBIDDEN', 'Only the post author can delete this post.', 'يحق لصاحب المنشور فقط حذفه.');
       }
 
@@ -513,12 +554,51 @@ export class ContentService {
   }
 
   // ---------------------------------------------------------------------------
-  // Feed & Profile Timeline (Cursor-paginated, ReBAC-filtered)
+  // Feed & User Interests (Interest-Based Personalized Ranking + Chronological)
   // ---------------------------------------------------------------------------
 
-  async getHomeFeed(auth: AuthContext, cursor: string | null, limitRaw?: number): Promise<Page<PostDto>> {
+  async getHomeFeed(
+    auth: AuthContext,
+    cursor: string | null,
+    limitRaw?: number,
+    options?: { mode?: FeedMode; topic?: string | null },
+  ): Promise<Page<PostDto> & { strategy: FeedMode; activeTopic: string | null }> {
     this.authz.assertAccountCanPerform(auth, 'read');
     const limit = Math.min(Math.max(limitRaw ?? DEFAULT_FEED_LIMIT, 1), 50);
+    const mode: FeedMode = options?.mode === 'interest' ? 'interest' : 'chronological';
+    const activeTopic =
+      options?.topic && VALID_INTEREST_SLUGS.has(options.topic) ? options.topic : null;
+
+    if (mode === 'interest') {
+      const ranked = await this.interestFeedStrategy.fetchRankedPage(
+        auth.userId,
+        cursor,
+        limit,
+        activeTopic,
+      );
+      const pageIds = ranked.items.map((r) => r.postId);
+      const hydrated = await this.hydratePosts(auth.userId, pageIds);
+      const metaById = new Map(ranked.items.map((r) => [r.postId, r]));
+      const items = hydrated.map((post) => {
+        const m = metaById.get(post.id);
+        return m
+          ? {
+              ...post,
+              matchedTopics: m.matchedTopics,
+              interestReasonAr: m.interestReasonAr,
+              interestReasonEn: m.interestReasonEn,
+            }
+          : post;
+      });
+      return {
+        items,
+        nextCursor: ranked.nextCursor,
+        hasMore: ranked.hasMore,
+        strategy: 'interest',
+        activeTopic,
+      };
+    }
+
     const candidateIds = await this.feedStrategy.fetchCandidatePostIds(auth.userId, cursor, limit);
     const hasMore = candidateIds.length > limit;
     const pageIds = hasMore ? candidateIds.slice(0, limit) : candidateIds;
@@ -528,7 +608,112 @@ export class ContentService {
       items,
       nextCursor: hasMore && pageIds.length > 0 ? pageIds[pageIds.length - 1] : null,
       hasMore,
+      strategy: 'chronological',
+      activeTopic: null,
     };
+  }
+
+  async getUserInterests(auth: AuthContext) {
+    this.authz.assertAccountCanPerform(auth, 'read');
+    const res = await this.db.query<{
+      topic_slug: string;
+      weight: number;
+      is_explicit: boolean;
+    }>(
+      `SELECT topic_slug, weight, is_explicit
+       FROM user_interests
+       WHERE user_id = $1::bigint
+       ORDER BY is_explicit DESC, weight DESC`,
+      [auth.userId],
+    );
+
+    const explicitTopics = res.rows.filter((r) => r.is_explicit).map((r) => r.topic_slug);
+    const learnedTopics = res.rows
+      .filter((r) => Number(r.weight) > 0)
+      .map((r) => ({ slug: r.topic_slug, weight: Number(Number(r.weight).toFixed(2)), isExplicit: Boolean(r.is_explicit) }));
+
+    return {
+      catalog: INTEREST_TOPICS.map(({ slug, ar, en, emoji }) => ({ slug, ar, en, emoji })),
+      explicitTopics,
+      learnedTopics,
+    };
+  }
+
+  async updateUserInterests(auth: AuthContext, topicsRaw: string[]) {
+    this.authz.assertAccountCanPerform(auth, 'write');
+    const validTopics = Array.from(new Set(topicsRaw.filter((s) => VALID_INTEREST_SLUGS.has(s))));
+
+    await this.db.transaction(async (tx) => {
+      // Clear previous explicit flags while preserving learned behavioral weights
+      await tx.query(
+        `UPDATE user_interests SET is_explicit = FALSE, updated_at = NOW() WHERE user_id = $1::bigint`,
+        [auth.userId],
+      );
+
+      for (const slug of validTopics) {
+        await tx.query(
+          `INSERT INTO user_interests (user_id, topic_slug, weight, is_explicit, updated_at)
+           VALUES ($1::bigint, $2, 3.0, TRUE, NOW())
+           ON CONFLICT (user_id, topic_slug)
+           DO UPDATE SET is_explicit = TRUE,
+                         weight = GREATEST(user_interests.weight, 3.0),
+                         updated_at = NOW()`,
+          [auth.userId, slug],
+        );
+      }
+    });
+
+    return this.getUserInterests(auth);
+  }
+
+  private async reinforceUserInterestsFromPost(
+    tx: DbExecutor,
+    userId: string,
+    postId: string,
+    deltaWeight: number,
+  ): Promise<void> {
+    try {
+      const pRes = await tx.query<{
+        body_text: string | null;
+        body_normalized_ar: string | null;
+        location_tag: string | null;
+        feeling_tag: string | null;
+        is_live_announcement: boolean;
+        has_video: boolean;
+      }>(
+        `SELECT p.body_text, p.body_normalized_ar, p.location_tag, p.feeling_tag, p.is_live_announcement,
+                EXISTS (
+                  SELECT 1 FROM post_media pm
+                  JOIN media_assets ma ON ma.id = pm.media_asset_id
+                  WHERE pm.post_id = p.id AND ma.media_type = 'video'
+                ) AS has_video
+         FROM posts p
+         WHERE p.id = $1::bigint`,
+        [postId],
+      );
+      if (pRes.rows.length === 0) return;
+      const row = pRes.rows[0];
+      const topics = classifyPostTopics({
+        bodyText: row.body_text,
+        bodyNormalizedAr: row.body_normalized_ar,
+        locationTag: row.location_tag,
+        feelingTag: row.feeling_tag,
+        hasVideo: Boolean(row.has_video),
+        isLiveAnnouncement: Boolean(row.is_live_announcement),
+      });
+      for (const slug of topics) {
+        await tx.query(
+          `INSERT INTO user_interests (user_id, topic_slug, weight, is_explicit, updated_at)
+           VALUES ($1::bigint, $2, $3, FALSE, NOW())
+           ON CONFLICT (user_id, topic_slug)
+           DO UPDATE SET weight = LEAST(100.0, user_interests.weight + $3),
+                         updated_at = NOW()`,
+          [userId, slug, deltaWeight],
+        );
+      }
+    } catch {
+      // Never fail primary user interaction if interest reinforcement encounters a non-critical error
+    }
   }
 
   async getUserTimeline(auth: AuthContext, username: string, cursor: string | null, limitRaw?: number): Promise<Page<PostDto>> {
@@ -588,6 +773,7 @@ export class ContentService {
     );
 
     const inserted = await this.db.transaction(async (tx) => {
+      let parentCommentAuthorId: string | null = null;
       if (input.parentCommentId) {
         const parentRes = await tx.query<{
           id: string | number;
@@ -603,7 +789,8 @@ export class ContentService {
           throw Errors.notFound('Parent comment not found.', 'التعليق الأصلي غير موجود.');
         }
         const parent = parentRes.rows[0];
-        if (await this.rebac.isBlockedEitherWay(auth.userId, String(parent.user_id), tx)) {
+        parentCommentAuthorId = String(parent.user_id);
+        if (await this.rebac.isBlockedEitherWay(auth.userId, parentCommentAuthorId, tx)) {
           throw Errors.notFound('Parent comment not found.', 'التعليق الأصلي غير موجود.');
         }
         // BR-CNT-07: enforce 2-level nesting ceiling
@@ -623,16 +810,33 @@ export class ContentService {
         [postId, auth.userId, input.parentCommentId ?? null, input.commentText],
       );
       await tx.query(`UPDATE posts SET comments_count = comments_count + 1 WHERE id = $1`, [postId]);
-      await this.notifications.emit(
-        {
-          recipientUserId: postAuthorId,
-          actorUserId: auth.userId,
-          notificationType: input.parentCommentId ? NOTIFICATION_TYPES.COMMENT_REPLY : NOTIFICATION_TYPES.COMMENT,
-          category: 'comments',
-          payload: { postId, commentId: String(ins.rows[0].id) },
-        },
-        tx,
-      );
+      await this.reinforceUserInterestsFromPost(tx, auth.userId, postId, 2.0);
+
+      const newCommentId = String(ins.rows[0].id);
+      if (input.parentCommentId && parentCommentAuthorId && parentCommentAuthorId !== auth.userId) {
+        await this.notifications.emit(
+          {
+            recipientUserId: parentCommentAuthorId,
+            actorUserId: auth.userId,
+            notificationType: NOTIFICATION_TYPES.COMMENT_REPLY,
+            category: 'comments',
+            payload: { postId, commentId: newCommentId },
+          },
+          tx,
+        );
+      }
+      if (postAuthorId !== auth.userId && postAuthorId !== parentCommentAuthorId) {
+        await this.notifications.emit(
+          {
+            recipientUserId: postAuthorId,
+            actorUserId: auth.userId,
+            notificationType: input.parentCommentId ? NOTIFICATION_TYPES.COMMENT_REPLY : NOTIFICATION_TYPES.COMMENT,
+            category: 'comments',
+            payload: { postId, commentId: newCommentId },
+          },
+          tx,
+        );
+      }
 
       const author = (await this.rebac.findUserById(auth.userId, tx))!;
       await this.eventBus.publishAfterCommit<
@@ -643,10 +847,10 @@ export class ContentService {
         { rooms: [DomainEventBus.postRoom(postId)] },
         {
           type: REALTIME_EVENT_TYPES.COMMENT_CREATED,
-          entityId: String(ins.rows[0].id),
+          entityId: newCommentId,
           actorId: auth.userId,
           payload: {
-            commentId: String(ins.rows[0].id),
+            commentId: newCommentId,
             postId,
             parentCommentId: input.parentCommentId ?? null,
             authorId: auth.userId,
@@ -670,8 +874,11 @@ export class ContentService {
       parentCommentId: input.parentCommentId ?? null,
       author: { id: author.id, username: author.username, fullName: author.fullName, avatarMediaId: author.avatarMediaId },
       commentText: input.commentText,
+      isEdited: false,
       reactionsCount: 0,
+      reactionBreakdown: emptyReactions(),
       viewerReaction: null,
+      canEdit: true,
       canDelete: true,
       createdAt: new Date(inserted.created_at).toISOString(),
       replies: [],
@@ -694,13 +901,14 @@ export class ContentService {
       comment_text: string;
       reactions_count: number;
       created_at: string | Date;
+      updated_at: string | Date;
       username: string;
       full_name: string;
       avatar_media_id: string | number | null;
       viewer_reaction: ReactionType | null;
     }>(
       `SELECT c.id, c.post_id, c.user_id, c.parent_comment_id, c.comment_text,
-              c.reactions_count, c.created_at, u.username, u.full_name, u.avatar_media_id,
+              c.reactions_count, c.created_at, c.updated_at, u.username, u.full_name, u.avatar_media_id,
               (SELECT r.reaction_type FROM reactions r
                WHERE r.target_type = 'comment' AND r.target_id = c.id AND r.user_id = $2::bigint) AS viewer_reaction
        FROM comments c
@@ -726,12 +934,40 @@ export class ContentService {
       [postId, auth.userId, sinceId],
     );
 
+    const commentIds = res.rows.map((r) => String(r.id));
+    const breakdownByCommentId = new Map<string, ReactionSummary>();
+    if (commentIds.length > 0) {
+      const bdRes = await this.db.query<{
+        target_id: string | number;
+        reaction_type: ReactionType;
+        cnt: string | number;
+      }>(
+        `SELECT target_id, reaction_type, COUNT(*)::int AS cnt
+         FROM reactions
+         WHERE target_type = 'comment' AND target_id = ANY($1::bigint[])
+         GROUP BY target_id, reaction_type`,
+        [commentIds],
+      );
+      for (const row of bdRes.rows) {
+        const cid = String(row.target_id);
+        let bd = breakdownByCommentId.get(cid);
+        if (!bd) {
+          bd = emptyReactions();
+          breakdownByCommentId.set(cid, bd);
+        }
+        bd[row.reaction_type] = Number(row.cnt);
+      }
+    }
+
     const mapById = new Map<string, CommentDto>();
     const roots: CommentDto[] = [];
 
     for (const r of res.rows) {
+      const cid = String(r.id);
+      const createdAtMs = new Date(r.created_at).getTime();
+      const updatedAtMs = new Date(r.updated_at).getTime();
       const dto: CommentDto = {
-        id: String(r.id),
+        id: cid,
         postId: String(r.post_id),
         parentCommentId: r.parent_comment_id !== null ? String(r.parent_comment_id) : null,
         author: {
@@ -741,8 +977,11 @@ export class ContentService {
           avatarMediaId: r.avatar_media_id !== null && r.avatar_media_id !== undefined ? String(r.avatar_media_id) : null,
         },
         commentText: r.comment_text,
+        isEdited: updatedAtMs > createdAtMs + 500,
         reactionsCount: r.reactions_count,
+        reactionBreakdown: breakdownByCommentId.get(cid) ?? emptyReactions(),
         viewerReaction: r.viewer_reaction ?? null,
+        canEdit: String(r.user_id) === auth.userId,
         canDelete: String(r.user_id) === auth.userId || postAuthorId === auth.userId,
         createdAt: new Date(r.created_at).toISOString(),
         replies: [],
@@ -761,6 +1000,126 @@ export class ContentService {
     }
 
     return roots;
+  }
+
+  async editComment(
+    auth: AuthContext,
+    commentId: string,
+    input: { commentText: string },
+  ): Promise<CommentDto> {
+    this.authz.assertAccountCanPerform(auth, 'write');
+
+    const updated = await this.db.transaction(async (tx) => {
+      const existingRes = await tx.query<{
+        id: string | number;
+        post_id: string | number;
+        user_id: string | number;
+        parent_comment_id: string | number | null;
+        status: string;
+      }>(
+        `SELECT id, post_id, user_id, parent_comment_id, status
+         FROM comments
+         WHERE id = $1
+         FOR UPDATE`,
+        [commentId],
+      );
+
+      if (existingRes.rows.length === 0 || existingRes.rows[0].status !== 'active') {
+        throw Errors.notFound('Comment not found.', 'التعليق غير موجود.');
+      }
+      const c = existingRes.rows[0];
+      if (String(c.user_id) !== auth.userId) {
+        throw Errors.forbidden(
+          'COMMENT_EDIT_FORBIDDEN',
+          'Only the comment author can edit this comment.',
+          'يحق لكاتب التعليق فقط تعديل هذا التعليق.',
+        );
+      }
+
+      const updRes = await tx.query<{
+        id: string | number;
+        post_id: string | number;
+        user_id: string | number;
+        parent_comment_id: string | number | null;
+        comment_text: string;
+        reactions_count: number;
+        created_at: string | Date;
+        updated_at: string | Date;
+      }>(
+        `UPDATE comments
+         SET comment_text = $2,
+             updated_at = GREATEST(NOW(), created_at + INTERVAL '2 seconds')
+         WHERE id = $1
+         RETURNING id, post_id, user_id, parent_comment_id, comment_text, reactions_count, created_at, updated_at`,
+        [commentId, input.commentText],
+      );
+
+      const bdRes = await tx.query<{ reaction_type: ReactionType; cnt: string | number }>(
+        `SELECT reaction_type, COUNT(*)::int AS cnt
+         FROM reactions
+         WHERE target_type = 'comment' AND target_id = $1::bigint
+         GROUP BY reaction_type`,
+        [commentId],
+      );
+      const breakdown = emptyReactions();
+      for (const row of bdRes.rows) {
+        breakdown[row.reaction_type] = Number(row.cnt);
+      }
+
+      const vrRes = await tx.query<{ reaction_type: ReactionType }>(
+        `SELECT reaction_type FROM reactions
+         WHERE target_type = 'comment' AND target_id = $1::bigint AND user_id = $2::bigint`,
+        [commentId, auth.userId],
+      );
+
+      const updatedAtIso = new Date(updRes.rows[0].updated_at).toISOString();
+      await this.eventBus.publishAfterCommit<'comment.updated', RealtimeCommentUpdatedPayload>(
+        tx,
+        { rooms: [DomainEventBus.postRoom(String(updRes.rows[0].post_id))] },
+        {
+          type: REALTIME_EVENT_TYPES.COMMENT_UPDATED,
+          entityId: commentId,
+          actorId: auth.userId,
+          payload: {
+            commentId,
+            postId: String(updRes.rows[0].post_id),
+            authorId: auth.userId,
+            commentText: updRes.rows[0].comment_text,
+            isEdited: true,
+            updatedAt: updatedAtIso,
+            targetType: 'post',
+          },
+        },
+      );
+
+      return {
+        row: updRes.rows[0],
+        breakdown,
+        viewerReaction: vrRes.rows[0]?.reaction_type ?? null,
+      };
+    });
+
+    const author = (await this.rebac.findUserById(auth.userId))!;
+    return {
+      id: String(updated.row.id),
+      postId: String(updated.row.post_id),
+      parentCommentId: updated.row.parent_comment_id !== null ? String(updated.row.parent_comment_id) : null,
+      author: {
+        id: author.id,
+        username: author.username,
+        fullName: author.fullName,
+        avatarMediaId: author.avatarMediaId,
+      },
+      commentText: updated.row.comment_text,
+      isEdited: true,
+      reactionsCount: updated.row.reactions_count,
+      reactionBreakdown: updated.breakdown,
+      viewerReaction: updated.viewerReaction,
+      canEdit: true,
+      canDelete: true,
+      createdAt: new Date(updated.row.created_at).toISOString(),
+      replies: [],
+    };
   }
 
   async deleteComment(auth: AuthContext, commentId: string) {
@@ -870,20 +1229,22 @@ export class ContentService {
         action: 'added' | 'removed' | 'switched',
         reactionsCount: number,
         reactionType: ReactionType | null,
-      ) => {
-        if (input.targetType === 'post') {
-          const bdRes = await tx.query<{ reaction_type: ReactionType; cnt: string | number }>(
-            `SELECT reaction_type, COUNT(*) AS cnt
-             FROM reactions
-             WHERE target_type = 'post' AND target_id = $1::bigint
-             GROUP BY reaction_type`,
-            [input.targetId],
-          );
-          const breakdown: Record<string, number> = { ...emptyReactions() };
-          for (const row of bdRes.rows) {
-            breakdown[row.reaction_type] = Number(row.cnt);
-          }
+      ): Promise<ReactionSummary> => {
+        const bdRes = await tx.query<{ reaction_type: ReactionType; cnt: string | number }>(
+          `SELECT reaction_type, COUNT(*)::int AS cnt
+           FROM reactions
+           WHERE target_type = $1 AND target_id = $2::bigint
+           GROUP BY reaction_type`,
+          [input.targetType, input.targetId],
+        );
+        const breakdown: ReactionSummary = { ...emptyReactions() };
+        for (const row of bdRes.rows) {
+          breakdown[row.reaction_type] = Number(row.cnt);
+        }
 
+        const breakdownRecord: Record<string, number> = { ...breakdown };
+
+        if (input.targetType === 'post') {
           await this.eventBus.publishAfterCommit<
             'reaction.updated',
             RealtimeReactionUpdatedPayload
@@ -898,7 +1259,7 @@ export class ContentService {
                 targetType: 'post',
                 targetId: input.targetId,
                 reactionsCount,
-                reactionBreakdown: breakdown,
+                reactionBreakdown: breakdownRecord,
                 action,
                 actorId: auth.userId,
                 reactionType,
@@ -918,9 +1279,11 @@ export class ContentService {
               actorId: auth.userId,
               payload: {
                 targetType: 'comment',
+                parentType: 'post',
                 targetId: input.targetId,
                 postId: parentPostIdForComment,
                 reactionsCount,
+                reactionBreakdown: breakdownRecord,
                 action,
                 actorId: auth.userId,
                 reactionType,
@@ -928,6 +1291,7 @@ export class ContentService {
             },
           );
         }
+        return breakdown;
       };
 
       const existing = await tx.query<{ id: string | number; reaction_type: ReactionType }>(
@@ -975,12 +1339,17 @@ export class ContentService {
           }
         }
 
-        await emitReactionEvent('added', upd.rows[0].reactions_count, input.reactionType);
+        if (input.targetType === 'post') {
+          await this.reinforceUserInterestsFromPost(tx, auth.userId, input.targetId, 1.5);
+        }
+
+        const reactionBreakdown = await emitReactionEvent('added', upd.rows[0].reactions_count, input.reactionType);
 
         return {
           action: 'added' as const,
           reactionType: input.reactionType,
           reactionsCount: upd.rows[0].reactions_count,
+          reactionBreakdown,
         };
       }
 
@@ -992,12 +1361,13 @@ export class ContentService {
           [input.targetId],
         );
 
-        await emitReactionEvent('removed', upd.rows[0].reactions_count, null);
+        const reactionBreakdown = await emitReactionEvent('removed', upd.rows[0].reactions_count, null);
 
         return {
           action: 'removed' as const,
           reactionType: null,
           reactionsCount: upd.rows[0].reactions_count,
+          reactionBreakdown,
         };
       }
 
@@ -1009,12 +1379,13 @@ export class ContentService {
         input.targetId,
       ]);
 
-      await emitReactionEvent('switched', cur.rows[0].reactions_count, input.reactionType);
+      const reactionBreakdown = await emitReactionEvent('switched', cur.rows[0].reactions_count, input.reactionType);
 
       return {
         action: 'switched' as const,
         reactionType: input.reactionType,
         reactionsCount: cur.rows[0].reactions_count,
+        reactionBreakdown,
       };
     });
   }
@@ -1026,9 +1397,10 @@ export class ContentService {
   private async assertCanViewPostById(viewerId: string, postId: string): Promise<string> {
     const res = await this.db.query<{
       author_user_id: string | number;
+      group_id: string | number | null;
       audience: PostAudience;
       status: string;
-    }>(`SELECT author_user_id, audience, status FROM posts WHERE id = $1`, [postId]);
+    }>(`SELECT author_user_id, group_id, audience, status FROM posts WHERE id = $1`, [postId]);
 
     if (res.rows.length === 0) throw Errors.notFound('Post not found.', 'المنشور غير موجود.');
     const row = res.rows[0];
@@ -1036,6 +1408,41 @@ export class ContentService {
     if (!author) throw Errors.notFound('Post not found.', 'المنشور غير موجود.');
 
     const rel = await this.rebac.getRelationship(viewerId, author.id);
+
+    // Group posts enforce group-scoped visibility (BR-GRP-01..04) + bilateral blocks
+    if (row.group_id !== null && row.group_id !== undefined) {
+      if (!rel.isSelf && (!this.rebac.isVisibleStatus(author.accountStatus) || rel.viewerBlockedTarget || rel.targetBlockedViewer)) {
+        throw Errors.notFound('Post not found.', 'المنشور غير موجود.');
+      }
+      const gRes = await this.db.query<{ privacy_type: 'public' | 'private'; status: string }>(
+        `SELECT privacy_type, status FROM groups WHERE id = $1`,
+        [String(row.group_id)],
+      );
+      if (gRes.rows.length === 0 || gRes.rows[0].status !== 'active') {
+        throw Errors.notFound('Post not found.', 'المنشور غير موجود.');
+      }
+      const memRes = await this.db.query<{ membership_status: string; member_role: string }>(
+        `SELECT membership_status, member_role FROM group_memberships WHERE group_id = $1 AND user_id = $2`,
+        [String(row.group_id), viewerId],
+      );
+      const activeMem = memRes.rows[0]?.membership_status === 'active';
+      const isStaff = activeMem && ['admin', 'moderator'].includes(memRes.rows[0].member_role);
+
+      if (row.status === 'pending_group_approval') {
+        if (!rel.isSelf && !isStaff) {
+          throw Errors.notFound('Post not found.', 'المنشور غير موجود.');
+        }
+        return author.id;
+      }
+      if (row.status !== 'published') {
+        throw Errors.notFound('Post not found.', 'المنشور غير موجود.');
+      }
+      if (gRes.rows[0].privacy_type === 'private' && !activeMem) {
+        throw Errors.notFound('Post not found.', 'المنشور غير موجود.');
+      }
+      return author.id;
+    }
+
     if (!this.rebac.canViewPost(author, row.audience, row.status, rel)) {
       throw Errors.notFound('Post not found.', 'المنشور غير موجود.');
     }

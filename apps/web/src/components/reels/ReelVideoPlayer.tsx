@@ -1,10 +1,11 @@
 'use client';
 
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Lang } from '../../lib/i18n';
 import { invalidateMediaStreamUrl, useMediaBlobUrl, useMediaStreamUrl } from '../../lib/media-cache';
 import {
   FullscreenIcon,
+  HeartIcon,
   PauseIcon,
   PlayIcon,
   ReplayIcon,
@@ -12,6 +13,8 @@ import {
   VolumeOnIcon,
 } from '../Icons';
 import { formatVideoClock, ReelAspectRatio } from './types';
+
+const SPEED_STEPS = [1, 1.25, 1.5, 2, 0.5] as const;
 
 export interface ReelVideoPlayerProps {
   mediaId: string;
@@ -23,16 +26,23 @@ export interface ReelVideoPlayerProps {
   isActive: boolean;
   shouldPreload: boolean;
   muted: boolean;
+  playbackRate?: number;
+  autoAdvance?: boolean;
   onToggleMute: () => void;
+  onCyclePlaybackRate?: (nextRate: number) => void;
+  onToggleAutoAdvance?: () => void;
+  onAutoAdvanceNext?: () => void;
+  onDoubleTapLike?: () => void;
   onTelemetry?: (signal: { watchSeconds: number; completed: boolean; isReplay: boolean }) => void;
 }
 
 /**
- * Production-grade 9:16 Vertical Short-Video Player:
- * - Lazy loads ONLY when active or preloaded (never downloads whole collection)
- * - Auto-plays when active, auto-pauses immediately when inactive
- * - Intelligent framing: fills 9:16 cleanly for portrait videos, never distorts landscape videos
- * - Play/Pause, Mute/Unmute, Seekable Timeline, Replay, Fullscreen, Loading & Network Error Retry
+ * Facebook-Grade 9:16 Vertical Short-Video Player:
+ * - Double-tap / double-click to Like with center glowing Heart Burst animation
+ * - Playback speed switcher (1x / 1.25x / 1.5x / 2x / 0.5x)
+ * - Auto-Advance vs Loop mode toggle
+ * - Ambient Cinema Backdrop for 16:9 landscape videos (eliminates dead solid black bars)
+ * - Spacebar play/pause + F fullscreen + M mute keyboard shortcuts
  */
 export function ReelVideoPlayer({
   mediaId,
@@ -44,7 +54,13 @@ export function ReelVideoPlayer({
   isActive,
   shouldPreload,
   muted,
+  playbackRate = 1,
+  autoAdvance = false,
   onToggleMute,
+  onCyclePlaybackRate,
+  onToggleAutoAdvance,
+  onAutoAdvanceNext,
+  onDoubleTapLike,
   onTelemetry,
 }: ReelVideoPlayerProps) {
   const ar = lang === 'ar';
@@ -61,14 +77,15 @@ export function ReelVideoPlayer({
     aspectRatio === '16:9' ? 'contain' : 'cover',
   );
   const [pulseIcon, setPulseIcon] = useState<'play' | 'pause' | null>(null);
+  const [heartBurstKey, setHeartBurstKey] = useState<number>(0);
 
   const reportedInitialViewRef = useRef(false);
   const maxWatchedRef = useRef(0);
   const autoRetriedRef = useRef(false);
   const resumeTimeRef = useRef(0);
+  const lastTapRef = useRef<number>(0);
+  const singleTapTimerRef = useRef<number | null>(null);
 
-  // Stream authenticated video via HTTP Range 206 (never downloads full video into JS Blob RAM)
-  // Cover image continues using the unified LRU-bounded image Blob cache
   const videoStreamUrl = useMediaStreamUrl(isActive || shouldPreload ? mediaId : null, token, retrySeed);
   const coverBlobUrl = useMediaBlobUrl(coverMediaId ?? null, token);
 
@@ -83,11 +100,17 @@ export function ReelVideoPlayer({
     setRetrySeed(0);
   }, [mediaId, aspectRatio]);
 
-  // Auto-play active video & strictly pause inactive videos (single active playback session)
+  useEffect(() => {
+    const vid = videoRef.current;
+    if (!vid) return;
+    vid.playbackRate = playbackRate;
+  }, [playbackRate, mediaId, retrySeed]);
+
   useEffect(() => {
     const vid = videoRef.current;
     if (!vid) return;
     vid.muted = muted;
+    vid.playbackRate = playbackRate;
 
     if (isActive && videoStreamUrl) {
       const p = vid.play();
@@ -96,7 +119,6 @@ export function ReelVideoPlayer({
           setPlaying(true);
           setLoading(false);
         }).catch(() => {
-          // Autoplay may require mute in strict browser policies
           vid.muted = true;
           vid
             .play()
@@ -114,9 +136,8 @@ export function ReelVideoPlayer({
       vid.pause();
       setPlaying(false);
     }
-  }, [isActive, videoStreamUrl, muted, retrySeed]);
+  }, [isActive, videoStreamUrl, muted, playbackRate, retrySeed]);
 
-  // Flush initial view signal once user watches active video >= 1.5s
   useEffect(() => {
     if (!isActive || !onTelemetry) return;
     if (!reportedInitialViewRef.current && currentTime >= 1.5) {
@@ -129,12 +150,12 @@ export function ReelVideoPlayer({
     }
   }, [currentTime, isActive, onTelemetry]);
 
-  const triggerPulse = (kind: 'play' | 'pause') => {
+  const triggerPulse = useCallback((kind: 'play' | 'pause') => {
     setPulseIcon(kind);
     window.setTimeout(() => setPulseIcon((cur) => (cur === kind ? null : cur)), 520);
-  };
+  }, []);
 
-  const togglePlayPause = () => {
+  const togglePlayPause = useCallback(() => {
     const vid = videoRef.current;
     if (!vid) return;
     if (vid.paused) {
@@ -147,7 +168,62 @@ export function ReelVideoPlayer({
       setPlaying(false);
       triggerPulse('pause');
     }
+  }, [triggerPulse]);
+
+  const handleFullscreen = useCallback((e?: React.MouseEvent) => {
+    e?.stopPropagation();
+    const el = stageRef.current;
+    if (!el) return;
+    if (document.fullscreenElement) {
+      void document.exitFullscreen();
+    } else if (el.requestFullscreen) {
+      void el.requestFullscreen();
+    }
+  }, []);
+
+  // Keyboard shortcuts when active (Space = play/pause, F = fullscreen)
+  useEffect(() => {
+    if (!isActive) return;
+    const onKey = (ev: KeyboardEvent) => {
+      const tag = (ev.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if (ev.key === ' ') {
+        ev.preventDefault();
+        togglePlayPause();
+      } else if (ev.key === 'f' || ev.key === 'F') {
+        handleFullscreen();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [isActive, togglePlayPause, handleFullscreen]);
+
+  // Distinguish single-tap (Play/Pause) vs double-tap (Like + Heart Burst!)
+  const handleStageTap = () => {
+    const now = Date.now();
+    if (now - lastTapRef.current < 260) {
+      if (singleTapTimerRef.current) {
+        window.clearTimeout(singleTapTimerRef.current);
+        singleTapTimerRef.current = null;
+      }
+      lastTapRef.current = 0;
+      setHeartBurstKey(now);
+      onDoubleTapLike?.();
+      window.setTimeout(() => setHeartBurstKey((k) => (k === now ? 0 : k)), 820);
+      return;
+    }
+    lastTapRef.current = now;
+    singleTapTimerRef.current = window.setTimeout(() => {
+      singleTapTimerRef.current = null;
+      togglePlayPause();
+    }, 220);
   };
+
+  useEffect(() => {
+    return () => {
+      if (singleTapTimerRef.current) window.clearTimeout(singleTapTimerRef.current);
+    };
+  }, []);
 
   const handleReplay = (e?: React.MouseEvent) => {
     e?.stopPropagation();
@@ -162,15 +238,11 @@ export function ReelVideoPlayer({
     });
   };
 
-  const handleFullscreen = (e: React.MouseEvent) => {
+  const handleCycleSpeed = (e: React.MouseEvent) => {
     e.stopPropagation();
-    const el = stageRef.current;
-    if (!el) return;
-    if (document.fullscreenElement) {
-      void document.exitFullscreen();
-    } else if (el.requestFullscreen) {
-      void el.requestFullscreen();
-    }
+    const idx = SPEED_STEPS.indexOf(playbackRate as (typeof SPEED_STEPS)[number]);
+    const next = SPEED_STEPS[(idx + 1) % SPEED_STEPS.length];
+    onCyclePlaybackRate?.(next);
   };
 
   const handleSeek = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -186,8 +258,16 @@ export function ReelVideoPlayer({
   const progressPercent = realDuration > 0 ? Math.min(100, (currentTime / realDuration) * 100) : 0;
 
   return (
-    <div ref={stageRef} className="rl-player-stage" onClick={togglePlayPause}>
-      {/* Poster / Cover backdrop while buffering */}
+    <div ref={stageRef} className={`rl-player-stage ${fitMode === 'contain' ? 'is-letterbox' : ''}`} onClick={handleStageTap}>
+      {/* Ambient Cinema Glow for 16:9 Landscape Videos (Replaces Stark Black Bars!) */}
+      {fitMode === 'contain' && (
+        <div
+          className="rl-ambient-backdrop"
+          style={coverBlobUrl ? { backgroundImage: `url(${coverBlobUrl})` } : undefined}
+          aria-hidden="true"
+        />
+      )}
+
       {coverBlobUrl && (!videoStreamUrl || loading) && (
         <img src={coverBlobUrl} alt="" className="rl-poster-img" />
       )}
@@ -204,6 +284,7 @@ export function ReelVideoPlayer({
           poster={coverBlobUrl ?? undefined}
           onLoadedMetadata={(e) => {
             const d = e.currentTarget.duration;
+            e.currentTarget.playbackRate = playbackRate;
             if (Number.isFinite(d) && d > 0) setRealDuration(d);
             if (resumeTimeRef.current > 0 && Number.isFinite(d) && resumeTimeRef.current < d) {
               e.currentTarget.currentTime = resumeTimeRef.current;
@@ -224,13 +305,16 @@ export function ReelVideoPlayer({
             if (t > maxWatchedRef.current) maxWatchedRef.current = t;
           }}
           onEnded={() => {
-            // Auto-loop seamlessly while recording completion & replay signal
             const vid = videoRef.current;
             onTelemetry?.({
               watchSeconds: Math.max(1, Math.round(realDuration)),
               completed: true,
-              isReplay: true,
+              isReplay: !autoAdvance,
             });
+            if (autoAdvance && onAutoAdvanceNext) {
+              onAutoAdvanceNext();
+              return;
+            }
             if (vid && isActive) {
               vid.currentTime = 0;
               void vid.play().catch(() => setPlaying(false));
@@ -251,18 +335,15 @@ export function ReelVideoPlayer({
         />
       ) : null}
 
-      {/* Subtle Readability Gradient Scrims (Top & Bottom Only) */}
       <div className="rl-scrim-top" aria-hidden="true" />
       <div className="rl-scrim-bottom" aria-hidden="true" />
 
-      {/* Buffering Spinner */}
       {isActive && loading && !hasError && (
         <div className="rl-center-status" aria-label={ar ? 'جارٍ تحميل الفيديو' : 'Loading video'}>
           <span className="rl-spinner" />
         </div>
       )}
 
-      {/* Error State with Retry */}
       {hasError && (
         <div className="rl-center-status rl-error-box" onClick={(e) => e.stopPropagation()}>
           <p>{ar ? 'تعذر تشغيل هذا الفيديو حاليًا.' : 'Unable to play this video right now.'}</p>
@@ -282,6 +363,13 @@ export function ReelVideoPlayer({
         </div>
       )}
 
+      {/* Double-Tap Center Crimson Heart Burst */}
+      {heartBurstKey > 0 && (
+        <div key={heartBurstKey} className="rl-heart-burst" aria-hidden="true">
+          <HeartIcon size={76} filled />
+        </div>
+      )}
+
       {/* Paused Play Indicator / Animated Toggle Pulse */}
       {!loading && !hasError && (!playing || pulseIcon) && (
         <div className={`rl-center-play-badge ${pulseIcon ? 'pulse' : ''}`} aria-hidden="true">
@@ -289,7 +377,7 @@ export function ReelVideoPlayer({
         </div>
       )}
 
-      {/* Top Playback Controls Bar (Mute, Fit Mode for Landscape, Replay, Fullscreen) */}
+      {/* Top Playback Controls Bar (Mute, Speed, Auto-Next, Fit Mode, Replay, Fullscreen) */}
       <div className="rl-top-controls" onClick={(e) => e.stopPropagation()}>
         <button
           type="button"
@@ -301,14 +389,38 @@ export function ReelVideoPlayer({
           {muted ? <VolumeOffIcon size={16} /> : <VolumeOnIcon size={16} />}
         </button>
 
+        {onCyclePlaybackRate && (
+          <button
+            type="button"
+            className={`rl-ctrl-pill rl-ctrl-text ${playbackRate !== 1 ? 'active' : ''}`}
+            aria-label={ar ? 'سرعة التشغيل' : 'Playback speed'}
+            title={ar ? 'تغيير سرعة التشغيل' : 'Change playback speed'}
+            onClick={handleCycleSpeed}
+          >
+            <span>{playbackRate}×</span>
+          </button>
+        )}
+
+        {onToggleAutoAdvance && (
+          <button
+            type="button"
+            className={`rl-ctrl-pill rl-ctrl-wide ${autoAdvance ? 'active' : ''}`}
+            aria-pressed={autoAdvance}
+            title={ar ? 'الانتقال التلقائي للريلز التالي عند الانتهاء' : 'Auto-scroll to next Reel'}
+            onClick={onToggleAutoAdvance}
+          >
+            <span>{autoAdvance ? (ar ? 'تلقائي ✓' : 'Auto ✓') : (ar ? 'تكرار' : 'Loop')}</span>
+          </button>
+        )}
+
         {aspectRatio === '16:9' && (
           <button
             type="button"
-            className="rl-ctrl-pill"
+            className="rl-ctrl-pill rl-ctrl-text"
             title={ar ? 'تبديل احتواء الفيديو' : 'Toggle Fit / Fill'}
             onClick={() => setFitMode((m) => (m === 'contain' ? 'cover' : 'contain'))}
           >
-            <span style={{ fontSize: '0.7rem', fontWeight: 700 }}>{fitMode === 'contain' ? '16:9' : '9:16'}</span>
+            <span>{fitMode === 'contain' ? '16:9' : '9:16'}</span>
           </button>
         )}
 

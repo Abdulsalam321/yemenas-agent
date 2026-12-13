@@ -18,7 +18,15 @@ export const updateProfileSchema = z
     avatarMediaId: idString.nullable().optional(),
     coverMediaId: idString.nullable().optional(),
     city: nullableShortText(100),
+    hometown: nullableShortText(100),
     workTitle: nullableShortText(140),
+    education: nullableShortText(160),
+    relationshipStatus: z
+      .enum(['single', 'in_relationship', 'engaged', 'married', 'complicated', 'prefer_not_to_say'])
+      .nullable()
+      .optional(),
+    profileCategory: nullableShortText(80),
+    pinnedPostId: idString.nullable().optional(),
     websiteUrl: z
       .string()
       .trim()
@@ -39,7 +47,12 @@ export const updateProfileSchema = z
       d.avatarMediaId !== undefined ||
       d.coverMediaId !== undefined ||
       d.city !== undefined ||
+      d.hometown !== undefined ||
       d.workTitle !== undefined ||
+      d.education !== undefined ||
+      d.relationshipStatus !== undefined ||
+      d.profileCategory !== undefined ||
+      d.pinnedPostId !== undefined ||
       d.websiteUrl !== undefined ||
       d.accountVisibility !== undefined,
     {
@@ -54,6 +67,9 @@ export const updatePrivacySchema = z
     whoCanSeeFriendsList: z.enum(['public', 'friends', 'only_me']).optional(),
     defaultPostAudience: z.enum(['public', 'followers', 'friends', 'only_me']).optional(),
     showOnlinePresence: z.boolean().optional(),
+    whoCanSeeLastSeen: z.enum(['friends', 'nobody']).optional(),
+    sendReadReceipts: z.boolean().optional(),
+    whoCanCall: z.enum(['friends_only', 'accepted_chats', 'no_one']).optional(),
   })
   .strict()
   .refine((d) => Object.values(d).some((v) => v !== undefined), {

@@ -1,6 +1,22 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { DatabaseService } from './database.service';
+import { DatabaseService, DbExecutor } from './database.service';
 import { Errors } from './errors';
+
+export interface MessagingQuotaOptions {
+  bucketKey: string;
+  maxCount: number;
+  windowSeconds: number;
+  errorCode: string;
+  messages: { en: string; ar: string };
+}
+
+export interface MessagingQuotaResult {
+  requestCount: number;
+  windowStartedAt: string;
+  windowExpiresAt: string;
+}
+
+const MESSAGING_BUCKET_PREFIX_PATTERN = /^(?:msg:(?:burst|hourly|req_daily)|call:(?:invite_min|invite_hr)):[a-zA-Z0-9_-]{1,64}$/;
 
 interface RateLimitRow {
   bucket_key: string;
@@ -188,5 +204,97 @@ export class RateLimitService {
        WHERE bucket_key = $1`,
       [bucketKey, now.toISOString()],
     );
+  }
+
+  /**
+   * Atomically checks and consumes 1 unit from an isolated messaging fixed-window bucket
+   * stored strictly in `messaging_rate_limits` (R-15: physically isolated from `auth_rate_limits`).
+   *
+   * Safe under concurrent multi-replica requests (PostgreSQL EvalPlanQual) and inside
+   * transactions / SAVEPOINTs (e.g. R-13 rollback on 23505 duplicate fallback).
+   */
+  async assertAndConsumeMessagingQuota(
+    exec: DbExecutor,
+    opts: MessagingQuotaOptions,
+  ): Promise<MessagingQuotaResult> {
+    if (!MESSAGING_BUCKET_PREFIX_PATTERN.test(opts.bucketKey)) {
+      throw new Error(`Invalid messaging rate-limit bucket key: ${opts.bucketKey}`);
+    }
+    const maxCount = Math.max(1, Math.floor(opts.maxCount));
+    const windowSeconds = Math.max(1, Math.floor(opts.windowSeconds));
+
+    const res = await exec.query<{
+      request_count: number;
+      window_started_at: string | Date;
+      window_expires_at: string | Date;
+    }>(
+      `INSERT INTO messaging_rate_limits (
+         bucket_key, request_count, window_started_at, window_expires_at, updated_at
+       )
+       VALUES (
+         $1, 1, NOW(), NOW() + make_interval(secs => $2::int), NOW()
+       )
+       ON CONFLICT (bucket_key) DO UPDATE
+       SET
+         request_count = CASE
+           WHEN messaging_rate_limits.window_expires_at <= NOW() THEN 1
+           ELSE messaging_rate_limits.request_count + 1
+         END,
+         window_started_at = CASE
+           WHEN messaging_rate_limits.window_expires_at <= NOW() THEN NOW()
+           ELSE messaging_rate_limits.window_started_at
+         END,
+         window_expires_at = CASE
+           WHEN messaging_rate_limits.window_expires_at <= NOW()
+             THEN NOW() + make_interval(secs => $2::int)
+           ELSE messaging_rate_limits.window_expires_at
+         END,
+         updated_at = NOW()
+       WHERE messaging_rate_limits.window_expires_at <= NOW()
+          OR messaging_rate_limits.request_count < $3
+       RETURNING request_count, window_started_at, window_expires_at`,
+      [opts.bucketKey, windowSeconds, maxCount],
+    );
+
+    if (res.rows.length > 0) {
+      const row = res.rows[0];
+      return {
+        requestCount: Number(row.request_count),
+        windowStartedAt: new Date(row.window_started_at).toISOString(),
+        windowExpiresAt: new Date(row.window_expires_at).toISOString(),
+      };
+    }
+
+    const retryRes = await exec.query<{ retry_after_seconds: number }>(
+      `SELECT GREATEST(1, CEIL(EXTRACT(EPOCH FROM (window_expires_at - NOW()))))::int AS retry_after_seconds
+       FROM messaging_rate_limits
+       WHERE bucket_key = $1`,
+      [opts.bucketKey],
+    );
+    const retryAfterSeconds = Math.max(1, Number(retryRes.rows[0]?.retry_after_seconds ?? 1));
+
+    throw Errors.rateLimited(opts.errorCode, retryAfterSeconds, opts.messages.en, opts.messages.ar);
+  }
+
+  /**
+   * Bounded batched cleanup of expired `messaging_rate_limits` rows using
+   * `idx_messaging_rate_limits_expires`. Never touches `auth_rate_limits`.
+   */
+  async purgeExpiredMessagingBuckets(limit = 1000, graceMinutes = 60, exec: DbExecutor = this.db): Promise<number> {
+    const safeLimit = Math.min(Math.max(Math.floor(limit), 1), 1000);
+    const safeGraceMinutes = Math.min(Math.max(Math.floor(graceMinutes), 0), 1440);
+
+    const res = await exec.query(
+      `DELETE FROM messaging_rate_limits
+       WHERE bucket_key IN (
+         SELECT bucket_key
+         FROM messaging_rate_limits
+         WHERE window_expires_at < NOW() - make_interval(mins => $1::int)
+         ORDER BY window_expires_at ASC
+         LIMIT $2
+       )`,
+      [safeGraceMinutes, safeLimit],
+    );
+    return res.rowCount;
   }
 }

@@ -321,4 +321,195 @@ describe('YAMNA Short-Video (Reels) Ecosystem — Validation, Streaming, Interac
       .set('Authorization', `Bearer ${stranger.token}`)
       .expect(404);
   });
+
+  test('4. Facebook-Grade Reels: 6 reactions switching, comment likes, Following-only feed & audio track filter', async () => {
+    const creator = await createUser('reel_fb_creator', 'سالم اليافعي', 'reel_fb_c@yamna.ye');
+    const fan = await createUser('reel_fb_fan', 'أروى الحضرمية', 'reel_fb_f@yamna.ye');
+
+    const up = await request(app.getHttpServer())
+      .post('/api/v1/media/upload')
+      .set('Authorization', `Bearer ${creator.token}`)
+      .field('durationSeconds', '18')
+      .attach('file', buildSyntheticMp4(18), { filename: 'hadramout.mp4', contentType: 'video/mp4' })
+      .expect(201);
+
+    const created = await request(app.getHttpServer())
+      .post('/api/v1/reels')
+      .set('Authorization', `Bearer ${creator.token}`)
+      .send({
+        videoMediaId: up.body.data.id,
+        caption: 'جولة في شبام حضرموت',
+        hashtags: ['حضرموت'],
+        audioTitle: 'ألحان حضرمية أصيلة',
+        durationSeconds: 18,
+        audience: 'public',
+        status: 'published',
+      })
+      .expect(201);
+    const reelId = created.body.data.id as string;
+
+    // Following-only feed is empty before following, populated after following
+    const beforeFollow = await request(app.getHttpServer())
+      .get('/api/v1/reels/feed?followingOnly=true')
+      .set('Authorization', `Bearer ${fan.token}`)
+      .expect(200);
+    expect(beforeFollow.body.data.some((r: { id: string }) => r.id === reelId)).toBe(false);
+
+    await request(app.getHttpServer())
+      .post(`/api/v1/follows/${creator.id}`)
+      .set('Authorization', `Bearer ${fan.token}`)
+      .expect(201);
+
+    const afterFollow = await request(app.getHttpServer())
+      .get('/api/v1/reels/feed?followingOnly=true')
+      .set('Authorization', `Bearer ${fan.token}`)
+      .expect(200);
+    expect(afterFollow.body.data.some((r: { id: string }) => r.id === reelId)).toBe(true);
+
+    // Audio filter returns matching Reel
+    const byAudio = await request(app.getHttpServer())
+      .get(`/api/v1/reels/feed?audio=${encodeURIComponent('ألحان حضرمية أصيلة')}`)
+      .set('Authorization', `Bearer ${fan.token}`)
+      .expect(200);
+    expect(byAudio.body.data.some((r: { id: string }) => r.id === reelId)).toBe(true);
+
+    // 6-reaction switching (like -> love -> toggle off love)
+    const r1 = await request(app.getHttpServer())
+      .post(`/api/v1/reels/${reelId}/like`)
+      .set('Authorization', `Bearer ${fan.token}`)
+      .send({ reactionType: 'like' })
+      .expect(200);
+    expect(r1.body.data).toMatchObject({ liked: true, reactionType: 'like', likesCount: 1 });
+
+    const r2 = await request(app.getHttpServer())
+      .post(`/api/v1/reels/${reelId}/like`)
+      .set('Authorization', `Bearer ${fan.token}`)
+      .send({ reactionType: 'love' })
+      .expect(200);
+    expect(r2.body.data).toMatchObject({ liked: true, reactionType: 'love', likesCount: 1 });
+
+    // Comment & Comment Like toggle
+    const cRes = await request(app.getHttpServer())
+      .post(`/api/v1/reels/${reelId}/comments`)
+      .set('Authorization', `Bearer ${fan.token}`)
+      .send({ commentText: 'منظر خلاب تبارك الله!' })
+      .expect(201);
+    const commentId = cRes.body.data.id as string;
+
+    const cl1 = await request(app.getHttpServer())
+      .post(`/api/v1/reels/comments/${commentId}/like`)
+      .set('Authorization', `Bearer ${creator.token}`)
+      .expect(200);
+    expect(cl1.body.data).toMatchObject({ liked: true, likesCount: 1 });
+
+    // Sharing Reel to Home Feed attaches the FULL playable video via post_media!
+    const sharedRes = await request(app.getHttpServer())
+      .post(`/api/v1/reels/${reelId}/share`)
+      .set('Authorization', `Bearer ${fan.token}`)
+      .send({ crossPostToFeed: true, caption: 'فيديو رائع يستحق المشاركة بالكامل!' })
+      .expect(200);
+    expect(sharedRes.body.data.sharedPostId).toBeTruthy();
+    expect(sharedRes.body.data.videoMediaId).toBe(up.body.data.id);
+
+    const feedRes = await request(app.getHttpServer())
+      .get('/api/v1/feed')
+      .set('Authorization', `Bearer ${fan.token}`)
+      .expect(200);
+    const sharedPost = feedRes.body.data.find((p: { id: string }) => p.id === sharedRes.body.data.sharedPostId);
+    expect(sharedPost).toBeDefined();
+    expect(sharedPost.postType).toBe('media');
+    expect(sharedPost.media.length).toBe(1);
+    expect(sharedPost.media[0].id).toBe(up.body.data.id);
+    expect(sharedPost.media[0].mediaType).toBe('video');
+
+    // Verify viewer can stream the shared Reel video from the shared Feed post
+    await request(app.getHttpServer())
+      .get(`/api/v1/media/${sharedPost.media[0].id}`)
+      .set('Authorization', `Bearer ${fan.token}`)
+      .set('Range', 'bytes=0-63')
+      .expect(206);
+  });
+
+  test('5. Facebook-grade Reels comments: 6-reaction switching, reactionBreakdown & author-only inline edit (PATCH)', async () => {
+    const creator = await createUser('reel_cmt_cr', 'مبدع ريلز', 'reel_cmt_cr@yamna.ye');
+    const fan = await createUser('reel_cmt_fn', 'مشاهد ريلز', 'reel_cmt_fn@yamna.ye');
+
+    const up = await request(app.getHttpServer())
+      .post('/api/v1/media/upload')
+      .set('Authorization', `Bearer ${creator.token}`)
+      .field('durationSeconds', '18')
+      .attach('file', buildSyntheticMp4(18), { filename: 'fb_comments_reel.mp4', contentType: 'video/mp4' })
+      .expect(201);
+
+    const reelRes = await request(app.getHttpServer())
+      .post('/api/v1/reels')
+      .set('Authorization', `Bearer ${creator.token}`)
+      .send({
+        videoMediaId: up.body.data.id,
+        caption: 'اختبار تعليقات الريلز الشبيهة بفيسبوك',
+        durationSeconds: 18,
+        audience: 'public',
+        status: 'published',
+      })
+      .expect(201);
+    const reelId = reelRes.body.data.id as string;
+
+    const c1 = await request(app.getHttpServer())
+      .post(`/api/v1/reels/${reelId}/comments`)
+      .set('Authorization', `Bearer ${fan.token}`)
+      .send({ commentText: 'تعليق أولي على الريلز' })
+      .expect(201);
+    const cid = c1.body.data.id as string;
+    expect(c1.body.data.isEdited).toBe(false);
+    expect(c1.body.data.canEdit).toBe(true);
+
+    // Non-author (even Reel creator) CANNOT edit fan's comment
+    await request(app.getHttpServer())
+      .patch(`/api/v1/reels/comments/${cid}`)
+      .set('Authorization', `Bearer ${creator.token}`)
+      .send({ commentText: 'تعديل غير مصرح به' })
+      .expect(403);
+
+    // Author CAN edit own comment -> isEdited = true!
+    const edited = await request(app.getHttpServer())
+      .patch(`/api/v1/reels/comments/${cid}`)
+      .set('Authorization', `Bearer ${fan.token}`)
+      .send({ commentText: 'تعليق محدّث ورائع على الريلز!' })
+      .expect(200);
+    expect(edited.body.data.commentText).toBe('تعليق محدّث ورائع على الريلز!');
+    expect(edited.body.data.isEdited).toBe(true);
+
+    // 6-reaction support: creator reacts 'love', then switches to 'haha'; fan reacts 'love'
+    const rx1 = await request(app.getHttpServer())
+      .post(`/api/v1/reels/comments/${cid}/like`)
+      .set('Authorization', `Bearer ${creator.token}`)
+      .send({ reactionType: 'love' })
+      .expect(200);
+    expect(rx1.body.data).toMatchObject({ liked: true, viewerReaction: 'love', likesCount: 1 });
+
+    const rx2 = await request(app.getHttpServer())
+      .post(`/api/v1/reels/comments/${cid}/like`)
+      .set('Authorization', `Bearer ${creator.token}`)
+      .send({ reactionType: 'haha' })
+      .expect(200);
+    expect(rx2.body.data).toMatchObject({ liked: true, viewerReaction: 'haha', likesCount: 1 });
+
+    await request(app.getHttpServer())
+      .post(`/api/v1/reels/comments/${cid}/like`)
+      .set('Authorization', `Bearer ${fan.token}`)
+      .send({ reactionType: 'love' })
+      .expect(200);
+
+    const listRes = await request(app.getHttpServer())
+      .get(`/api/v1/reels/${reelId}/comments`)
+      .set('Authorization', `Bearer ${creator.token}`)
+      .expect(200);
+    expect(listRes.body.data).toHaveLength(1);
+    expect(listRes.body.data[0].isEdited).toBe(true);
+    expect(listRes.body.data[0].canEdit).toBe(false);
+    expect(listRes.body.data[0].likesCount).toBe(2);
+    expect(listRes.body.data[0].viewerReaction).toBe('haha');
+    expect(listRes.body.data[0].reactionBreakdown.haha).toBe(1);
+    expect(listRes.body.data[0].reactionBreakdown.love).toBe(1);
+  });
 });

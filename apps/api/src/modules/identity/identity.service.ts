@@ -1557,6 +1557,7 @@ export class IdentityService implements OnModuleInit {
       await tx.query(
         `UPDATE users
          SET full_name = 'مستخدم محذوف',
+             full_name_normalized_ar = NULL,
              username = $2,
              email = NULL,
              phone_e164 = NULL,
@@ -1564,6 +1565,11 @@ export class IdentityService implements OnModuleInit {
              birth_date = NULL,
              gender = NULL,
              bio = NULL,
+             avatar_media_id = NULL,
+             cover_media_id = NULL,
+             city = NULL,
+             work_title = NULL,
+             website_url = NULL,
              phone_verified_at = NULL,
              email_verified_at = NULL,
              account_status = 'deleted_anonymized',

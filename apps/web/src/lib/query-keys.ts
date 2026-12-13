@@ -28,7 +28,11 @@ export const queryKeys = {
   messages: {
     all: ['messages'] as const,
     conversations: () => ['messages', 'conversations'] as const,
+    requests: () => ['messages', 'requests'] as const,
+    search: (folder: 'inbox' | 'requests', unreadOnly: boolean, q: string) =>
+      ['messages', 'list', { folder, unreadOnly, q: q.trim() }] as const,
     thread: (peerUserId: string) => ['messages', 'thread', peerUserId] as const,
+    threadMeta: (peerUserId: string) => ['messages', 'thread-meta', peerUserId] as const,
   },
 
   profiles: {
@@ -45,7 +49,9 @@ export const queryKeys = {
 
   feed: {
     all: ['feed'] as const,
-    home: (limit = 20) => ['feed', 'home', { limit }] as const,
+    home: (limit = 20, mode: 'interest' | 'chronological' = 'interest', topic: string | null = null) =>
+      ['feed', 'home', { limit, mode, topic }] as const,
+    interests: () => ['feed', 'interests'] as const,
     post: (postId: string) => ['feed', 'post', postId] as const,
     comments: (postId: string) => ['feed', 'comments', postId] as const,
     revisions: (postId: string) => ['feed', 'revisions', postId] as const,
@@ -74,11 +80,16 @@ export const queryKeys = {
 
   groups: {
     all: ['groups'] as const,
-    list: (q = '') => ['groups', 'list', { q: q.trim() }] as const,
+    list: (q = '', filter = 'all', category = '') =>
+      ['groups', 'list', { q: q.trim(), filter, category: category.trim() }] as const,
+    feed: () => ['groups', 'feed'] as const,
     detail: (groupId: string) => ['groups', 'detail', groupId] as const,
-    posts: (groupId: string) => ['groups', 'posts', groupId] as const,
-    members: (groupId: string, status: 'active' | 'pending') =>
-      ['groups', 'members', groupId, { status }] as const,
+    posts: (groupId: string, sort = 'recent', q = '') =>
+      ['groups', 'posts', groupId, { sort, q: q.trim() }] as const,
+    media: (groupId: string) => ['groups', 'media', groupId] as const,
+    events: (groupId: string) => ['groups', 'events', groupId] as const,
+    members: (groupId: string, status: 'active' | 'pending', q = '') =>
+      ['groups', 'members', groupId, { status, q: q.trim() }] as const,
   },
 
   pages: {
@@ -90,8 +101,8 @@ export const queryKeys = {
 
   reels: {
     all: ['reels'] as const,
-    feed: (filter: 'discover' | 'saved' | 'drafts', tag: string | null) =>
-      ['reels', 'feed', { filter, tag: tag ?? null }] as const,
+    feed: (filter: 'discover' | 'following' | 'saved' | 'drafts', tag: string | null, audio: string | null = null) =>
+      ['reels', 'feed', { filter, tag: tag ?? null, audio: audio ?? null }] as const,
     comments: (reelId: string) => ['reels', 'comments', reelId] as const,
   },
 } as const;

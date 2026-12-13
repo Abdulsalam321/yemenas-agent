@@ -98,6 +98,101 @@ describe('Home Social Hub — Stories, Saved Posts, Events, Direct Messages & Po
     expect(hiddenList.body.data.some((s: { id: string }) => s.id === storyId)).toBe(false);
   });
 
+  test('1b. Facebook-Grade Stories: audience privacy, reactions, owner viewers insights, DM reply & archive', async () => {
+    const owner = await createUser('st_owner', 'طارق المرادي', 'st_owner@yamna.ye');
+    const friend = await createUser('st_friend', 'ندى باوزير', 'st_friend@yamna.ye');
+    const stranger = await createUser('st_stranger', 'وليد العزي', 'st_stranger@yamna.ye');
+
+    // Make owner & friend actual friends
+    const reqRes = await request(app.getHttpServer())
+      .post('/api/v1/friends/requests')
+      .set('Authorization', `Bearer ${owner.token}`)
+      .send({ targetUserId: friend.id })
+      .expect(201);
+    await request(app.getHttpServer())
+      .post(`/api/v1/friends/requests/${reqRes.body.data.requestId}/accept`)
+      .set('Authorization', `Bearer ${friend.token}`)
+      .expect(200);
+
+    // Owner creates a friends-only story with bold typography & sticker
+    const created = await request(app.getHttpServer())
+      .post('/api/v1/stories')
+      .set('Authorization', `Bearer ${owner.token}`)
+      .send({
+        caption: 'لحظة خاصة للأصدقاء فقط',
+        bgGradient: 'gold',
+        fontStyle: 'bold',
+        stickerText: '☕ قهوة يمنية',
+        audience: 'friends',
+        allowReplies: true,
+      })
+      .expect(201);
+    const storyId = created.body.data.id as string;
+    expect(created.body.data.audience).toBe('friends');
+    expect(created.body.data.fontStyle).toBe('bold');
+    expect(created.body.data.stickerText).toBe('☕ قهوة يمنية');
+
+    // Stranger CANNOT see friends-only story; Friend CAN see it
+    const strangerStories = await request(app.getHttpServer())
+      .get('/api/v1/stories')
+      .set('Authorization', `Bearer ${stranger.token}`)
+      .expect(200);
+    expect(strangerStories.body.data.some((s: { id: string }) => s.id === storyId)).toBe(false);
+
+    const friendStories = await request(app.getHttpServer())
+      .get('/api/v1/stories')
+      .set('Authorization', `Bearer ${friend.token}`)
+      .expect(200);
+    expect(friendStories.body.data.some((s: { id: string }) => s.id === storyId)).toBe(true);
+
+    // Friend reacts with 'fire', then switches to 'love'
+    const react1 = await request(app.getHttpServer())
+      .post(`/api/v1/stories/${storyId}/react`)
+      .set('Authorization', `Bearer ${friend.token}`)
+      .send({ reactionType: 'fire' })
+      .expect(200);
+    expect(react1.body.data.viewerReaction).toBe('fire');
+    expect(react1.body.data.reactionsCount).toBe(1);
+
+    const react2 = await request(app.getHttpServer())
+      .post(`/api/v1/stories/${storyId}/react`)
+      .set('Authorization', `Bearer ${friend.token}`)
+      .send({ reactionType: 'love' })
+      .expect(200);
+    expect(react2.body.data.viewerReaction).toBe('love');
+    expect(react2.body.data.reactionsCount).toBe(1);
+
+    // Owner sees Friend + love reaction in Viewers Insights; non-owner gets 403
+    await request(app.getHttpServer())
+      .get(`/api/v1/stories/${storyId}/viewers`)
+      .set('Authorization', `Bearer ${friend.token}`)
+      .expect(403);
+
+    const viewers = await request(app.getHttpServer())
+      .get(`/api/v1/stories/${storyId}/viewers`)
+      .set('Authorization', `Bearer ${owner.token}`)
+      .expect(200);
+    expect(viewers.body.data.viewsCount).toBe(1);
+    expect(viewers.body.data.viewers[0].user.id).toBe(friend.id);
+    expect(viewers.body.data.viewers[0].reactionType).toBe('love');
+
+    // Friend replies directly -> delivered into real Direct Messages!
+    const replyRes = await request(app.getHttpServer())
+      .post(`/api/v1/stories/${storyId}/reply`)
+      .set('Authorization', `Bearer ${friend.token}`)
+      .send({ bodyText: 'أحلى قهوة يمنية!' })
+      .expect(200);
+    expect(replyRes.body.data.replied).toBe(true);
+    expect(replyRes.body.data.messageId).toBeTruthy();
+
+    // Owner checks Story Archive
+    const archiveRes = await request(app.getHttpServer())
+      .get('/api/v1/stories/archive')
+      .set('Authorization', `Bearer ${owner.token}`)
+      .expect(200);
+    expect(archiveRes.body.data.some((s: { id: string }) => s.id === storyId)).toBe(true);
+  });
+
   test('2. Post feeling/location tags + Saved Posts (bookmarks) with ReBAC', async () => {
     const author = await createUser('tag_author', 'عمر الحضرمي', 'tag_author@yamna.ye');
     const reader = await createUser('tag_reader', 'رحمة علي', 'tag_reader@yamna.ye');
@@ -170,12 +265,28 @@ describe('Home Social Hub — Stories, Saved Posts, Events, Direct Messages & Po
       .expect(200);
     expect(rsvp.body.data.attendeesCount).toBe(2);
 
-    // Direct message from host to guest
+    // Direct message from host to guest (non-friends -> enters guest's message requests per BR-MSG-02 / PD-05)
     await request(app.getHttpServer())
       .post(`/api/v1/messages/${guest.id}`)
       .set('Authorization', `Bearer ${host.token}`)
       .send({ bodyText: 'مرحبًا بك في معرض الكتاب اليمني!' })
       .expect(201);
+
+    // Guest sees pending message request in requests folder, not yet in accepted inbox
+    const reqs = await request(app.getHttpServer())
+      .get('/api/v1/messages/requests')
+      .set('Authorization', `Bearer ${guest.token}`)
+      .expect(200);
+    expect(reqs.body.meta.pendingRequestsCount).toBe(1);
+    expect(reqs.body.data[0].peer.id).toBe(host.id);
+    expect(reqs.body.data[0].viewerRequestStatus).toBe('pending_request');
+
+    // Guest explicitly accepts the request (markAsRead: false to verify GET purity & explicit POST /read)
+    await request(app.getHttpServer())
+      .post(`/api/v1/messages/requests/${host.id}/accept`)
+      .set('Authorization', `Bearer ${guest.token}`)
+      .send({ markAsRead: false })
+      .expect(200);
 
     const inbox = await request(app.getHttpServer())
       .get('/api/v1/messages/conversations')
@@ -184,12 +295,25 @@ describe('Home Social Hub — Stories, Saved Posts, Events, Direct Messages & Po
     expect(inbox.body.meta.unreadCount).toBe(1);
     expect(inbox.body.data[0].peer.id).toBe(host.id);
 
-    // Opening thread marks messages read
+    // GET thread is strictly read-only (does NOT auto-mark read — C-03 / PD-05)
     const thread = await request(app.getHttpServer())
       .get(`/api/v1/messages/${host.id}`)
       .set('Authorization', `Bearer ${guest.token}`)
       .expect(200);
     expect(thread.body.data.length).toBe(1);
+
+    const inboxStillUnread = await request(app.getHttpServer())
+      .get('/api/v1/messages/conversations')
+      .set('Authorization', `Bearer ${guest.token}`)
+      .expect(200);
+    expect(inboxStillUnread.body.meta.unreadCount).toBe(1);
+
+    // Explicit POST /read clears unread counter
+    await request(app.getHttpServer())
+      .post(`/api/v1/messages/${host.id}/read`)
+      .set('Authorization', `Bearer ${guest.token}`)
+      .send({ lastReadMessageId: thread.body.data[0].id })
+      .expect(200);
 
     const inboxAfter = await request(app.getHttpServer())
       .get('/api/v1/messages/conversations')

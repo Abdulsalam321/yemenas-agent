@@ -382,21 +382,36 @@ describe('Release R3 — Media Pipeline, Posts, Nested Comments, Reactions, Shar
       .set('Authorization', `Bearer ${commenter.token}`)
       .send({ targetType: 'post', targetId: postId, reactionType: 'like' })
       .expect(200);
-    expect(r1.body.data).toEqual({ action: 'added', reactionType: 'like', reactionsCount: 1 });
+    expect(r1.body.data).toMatchObject({
+      action: 'added',
+      reactionType: 'like',
+      reactionsCount: 1,
+      reactionBreakdown: { like: 1, love: 0, haha: 0, wow: 0, sad: 0, angry: 0 },
+    });
 
     const r2 = await request(app.getHttpServer())
       .put('/api/v1/reactions')
       .set('Authorization', `Bearer ${commenter.token}`)
       .send({ targetType: 'post', targetId: postId, reactionType: 'love' })
       .expect(200);
-    expect(r2.body.data).toEqual({ action: 'switched', reactionType: 'love', reactionsCount: 1 });
+    expect(r2.body.data).toMatchObject({
+      action: 'switched',
+      reactionType: 'love',
+      reactionsCount: 1,
+      reactionBreakdown: { like: 0, love: 1, haha: 0, wow: 0, sad: 0, angry: 0 },
+    });
 
     const r3 = await request(app.getHttpServer())
       .put('/api/v1/reactions')
       .set('Authorization', `Bearer ${commenter.token}`)
       .send({ targetType: 'post', targetId: postId, reactionType: 'love' })
       .expect(200);
-    expect(r3.body.data).toEqual({ action: 'removed', reactionType: null, reactionsCount: 0 });
+    expect(r3.body.data).toMatchObject({
+      action: 'removed',
+      reactionType: null,
+      reactionsCount: 0,
+      reactionBreakdown: { like: 0, love: 0, haha: 0, wow: 0, sad: 0, angry: 0 },
+    });
 
     // Stranger (replier) CANNOT delete commenter's top-level comment
     await request(app.getHttpServer())
@@ -498,5 +513,202 @@ describe('Release R3 — Media Pipeline, Posts, Nested Comments, Reactions, Shar
       .delete(`/api/v1/posts/${p3.body.data.id}`)
       .set('Authorization', `Bearer ${me.token}`)
       .expect(200);
+  });
+
+  test('7. Facebook-grade comment editing (PATCH /comments/:id), per-comment reactionBreakdown & reply notification', async () => {
+    const owner = await createUser('cmt2_owner', 'صاحب منشور', 'cmt2_o@yamna.ye');
+    const commenter = await createUser('cmt2_u1', 'كاتب التعليق', 'cmt2_1@yamna.ye');
+    const replier = await createUser('cmt2_u2', 'صاحب الرد', 'cmt2_2@yamna.ye');
+
+    const post = await request(app.getHttpServer())
+      .post('/api/v1/posts')
+      .set('Authorization', `Bearer ${owner.token}`)
+      .send({ bodyText: 'منشور لاختبار التعليقات الشبيهة بفيسبوك', audience: 'public' })
+      .expect(201);
+    const postId = post.body.data.id as string;
+
+    const c1 = await request(app.getHttpServer())
+      .post(`/api/v1/posts/${postId}/comments`)
+      .set('Authorization', `Bearer ${commenter.token}`)
+      .send({ commentText: 'نص تعليق أولي قبل التعديل' })
+      .expect(201);
+    expect(c1.body.data.isEdited).toBe(false);
+    expect(c1.body.data.canEdit).toBe(true);
+
+    // Non-author (even post owner) CANNOT edit someone else's comment
+    await request(app.getHttpServer())
+      .patch(`/api/v1/comments/${c1.body.data.id}`)
+      .set('Authorization', `Bearer ${owner.token}`)
+      .send({ commentText: 'محاولة تعديل غير مصرح بها' })
+      .expect(403);
+
+    // Author CAN edit own comment -> isEdited becomes true!
+    const edited = await request(app.getHttpServer())
+      .patch(`/api/v1/comments/${c1.body.data.id}`)
+      .set('Authorization', `Bearer ${commenter.token}`)
+      .send({ commentText: 'نص تعليق محدّث بعد التعديل' })
+      .expect(200);
+    expect(edited.body.data.commentText).toBe('نص تعليق محدّث بعد التعديل');
+    expect(edited.body.data.isEdited).toBe(true);
+
+    // Multiple distinct typed reactions on comment -> reactionBreakdown hydrated in listComments!
+    await request(app.getHttpServer())
+      .put('/api/v1/reactions')
+      .set('Authorization', `Bearer ${owner.token}`)
+      .send({ targetType: 'comment', targetId: c1.body.data.id, reactionType: 'love' })
+      .expect(200);
+    await request(app.getHttpServer())
+      .put('/api/v1/reactions')
+      .set('Authorization', `Bearer ${replier.token}`)
+      .send({ targetType: 'comment', targetId: c1.body.data.id, reactionType: 'haha' })
+      .expect(200);
+
+    // Replier replies to commenter -> commenter receives COMMENT_REPLY notification!
+    await request(app.getHttpServer())
+      .post(`/api/v1/posts/${postId}/comments`)
+      .set('Authorization', `Bearer ${replier.token}`)
+      .send({ commentText: 'رد رائع على تعليقك!', parentCommentId: c1.body.data.id })
+      .expect(201);
+
+    const listed = await request(app.getHttpServer())
+      .get(`/api/v1/posts/${postId}/comments`)
+      .set('Authorization', `Bearer ${owner.token}`)
+      .expect(200);
+    expect(listed.body.data).toHaveLength(1);
+    expect(listed.body.data[0].isEdited).toBe(true);
+    expect(listed.body.data[0].canEdit).toBe(false);
+    expect(listed.body.data[0].reactionsCount).toBe(2);
+    expect(listed.body.data[0].reactionBreakdown.love).toBe(1);
+    expect(listed.body.data[0].reactionBreakdown.haha).toBe(1);
+    expect(listed.body.data[0].replies).toHaveLength(1);
+
+    const commenterNotifs = await request(app.getHttpServer())
+      .get('/api/v1/notifications?limit=10')
+      .set('Authorization', `Bearer ${commenter.token}`)
+      .expect(200);
+    expect(
+      (commenterNotifs.body.data as Array<{ notificationType: string }>).some(
+        (n) => n.notificationType === 'comment_reply',
+      ),
+    ).toBe(true);
+  });
+
+  test('8. Interest-based personalized feed ranking: explicit interests, auto-learned behavioral reinforcement, topic filter & ReBAC isolation', async () => {
+    const viewer = await createUser('int_view', 'مستكشف الاهتمامات', 'int_view@yamna.ye');
+    const coffeeAuthor = await createUser('int_cof', 'خبير القهوة', 'int_cof@yamna.ye');
+    const techAuthor = await createUser('int_tec', 'مطور تقنية', 'int_tec@yamna.ye');
+    const sportsAuthor = await createUser('int_spt', 'محلل رياضي', 'int_spt@yamna.ye');
+    const blockedAuthor = await createUser('int_blk', 'حساب محظور', 'int_blk@yamna.ye');
+
+    // Viewer blocks blockedAuthor -> must NEVER appear even in interest discovery mode!
+    await request(app.getHttpServer())
+      .post(`/api/v1/blocks/${blockedAuthor.id}`)
+      .set('Authorization', `Bearer ${viewer.token}`)
+      .expect(201);
+
+    // Friends-only post by non-friend coffeeAuthor -> must NEVER leak in interest mode!
+    const pFriendsHidden = await request(app.getHttpServer())
+      .post('/api/v1/posts')
+      .set('Authorization', `Bearer ${coffeeAuthor.token}`)
+      .send({ bodyText: 'قهوة يمنية حراز سرية للأصدقاء فقط', audience: 'friends' })
+      .expect(201);
+
+    // Public posts created in order: coffee (oldest) -> tech -> sports (newest) -> blocked coffee
+    const pCoffee = await request(app.getHttpServer())
+      .post('/api/v1/posts')
+      .set('Authorization', `Bearer ${coffeeAuthor.token}`)
+      .send({ bodyText: 'تجربة تحميص بن حراز وقهوة يمنية مختصة بطريقة V60 وفنجان قشر أصيل', audience: 'public' })
+      .expect(201);
+
+    const pTech = await request(app.getHttpServer())
+      .post('/api/v1/posts')
+      .set('Authorization', `Bearer ${techAuthor.token}`)
+      .send({ bodyText: 'تطوير تطبيقات ويب بـ TypeScript والذكاء الاصطناعي وأمن قواعد البيانات', audience: 'public' })
+      .expect(201);
+
+    const pSports = await request(app.getHttpServer())
+      .post('/api/v1/posts')
+      .set('Authorization', `Bearer ${sportsAuthor.token}`)
+      .send({ bodyText: 'مباراة كرة قدم مثيرة وتمارين الجري واللياقة البدنية والصحة', audience: 'public' })
+      .expect(201);
+
+    const pBlocked = await request(app.getHttpServer())
+      .post('/api/v1/posts')
+      .set('Authorization', `Bearer ${blockedAuthor.token}`)
+      .send({ bodyText: 'قهوة يمنية حراز بن مختص فنجان موكا', audience: 'public' })
+      .expect(201);
+
+    // 1) Initial interests profile returns full catalog and empty explicit list
+    const initInterests = await request(app.getHttpServer())
+      .get('/api/v1/feed/interests')
+      .set('Authorization', `Bearer ${viewer.token}`)
+      .expect(200);
+    expect(initInterests.body.data.catalog.length).toBeGreaterThanOrEqual(8);
+    expect(initInterests.body.data.explicitTopics).toEqual([]);
+
+    // 2) Set explicit interest = ['coffee'] -> pCoffee jumps to #1 ahead of newer pTech and pSports!
+    const saved = await request(app.getHttpServer())
+      .put('/api/v1/feed/interests')
+      .set('Authorization', `Bearer ${viewer.token}`)
+      .send({ topics: ['coffee'] })
+      .expect(200);
+    expect(saved.body.data.explicitTopics).toEqual(['coffee']);
+
+    const rankedCoffee = await request(app.getHttpServer())
+      .get('/api/v1/feed?mode=interest&limit=20')
+      .set('Authorization', `Bearer ${viewer.token}`)
+      .expect(200);
+    expect(rankedCoffee.body.meta.strategy).toBe('interest');
+    const coffeeIds = rankedCoffee.body.data.map((p: { id: string }) => p.id);
+    expect(coffeeIds[0]).toBe(pCoffee.body.data.id);
+    expect(rankedCoffee.body.data[0].matchedTopics).toContain('coffee');
+    expect(rankedCoffee.body.data[0].interestReasonAr).toBeTruthy();
+    expect(coffeeIds).not.toContain(pBlocked.body.data.id);
+    expect(coffeeIds).not.toContain(pFriendsHidden.body.data.id);
+
+    // 3) Single-topic filter (?mode=interest&topic=tech) isolates tech posts cleanly
+    const techOnly = await request(app.getHttpServer())
+      .get('/api/v1/feed?mode=interest&topic=tech&limit=20')
+      .set('Authorization', `Bearer ${viewer.token}`)
+      .expect(200);
+    const techOnlyIds = techOnly.body.data.map((p: { id: string }) => p.id);
+    expect(techOnlyIds).toContain(pTech.body.data.id);
+    expect(techOnlyIds).not.toContain(pCoffee.body.data.id);
+    expect(techOnlyIds).not.toContain(pSports.body.data.id);
+
+    // 4) Clear explicit interests, then engage with pTech (reaction + comment) -> auto-learned behavioral ranking!
+    await request(app.getHttpServer())
+      .put('/api/v1/feed/interests')
+      .set('Authorization', `Bearer ${viewer.token}`)
+      .send({ topics: [] })
+      .expect(200);
+
+    await request(app.getHttpServer())
+      .put('/api/v1/reactions')
+      .set('Authorization', `Bearer ${viewer.token}`)
+      .send({ targetType: 'post', targetId: pTech.body.data.id, reactionType: 'love' })
+      .expect(200);
+
+    await request(app.getHttpServer())
+      .post(`/api/v1/posts/${pTech.body.data.id}/comments`)
+      .set('Authorization', `Bearer ${viewer.token}`)
+      .send({ commentText: 'محتوى تقني وبرمجي ممتاز جداً!' })
+      .expect(201);
+
+    const afterLearning = await request(app.getHttpServer())
+      .get('/api/v1/feed/interests')
+      .set('Authorization', `Bearer ${viewer.token}`)
+      .expect(200);
+    const learnedTech = (afterLearning.body.data.learnedTopics as Array<{ slug: string; weight: number }>).find(
+      (item) => item.slug === 'tech',
+    );
+    expect(learnedTech).toBeDefined();
+    expect(learnedTech!.weight).toBeGreaterThanOrEqual(3.5);
+
+    const rankedLearned = await request(app.getHttpServer())
+      .get('/api/v1/feed?mode=interest&limit=20')
+      .set('Authorization', `Bearer ${viewer.token}`)
+      .expect(200);
+    expect(rankedLearned.body.data[0].id).toBe(pTech.body.data.id);
   });
 });

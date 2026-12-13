@@ -138,8 +138,8 @@ flowchart TB
 4. **المعاملة الذرية (`this.db.transaction(async (tx) => ...)`) — التسلسل الحتمي المقاوم لسباق أول رسالة (`R-13`):**
    - **أولًا — فحص `Idempotency` المبدئي السريع (Pre-Lock Fast Path):** إذا توفّر `clientMessageId` وكانت المحادثة قائمة مسبقًا (عبر `conversationId` أو بحث سريع بـ `direct_pair_key`) ووُجد صف مطابق لـ `(conversation_id, sender_user_id, client_message_id)`، يُعاد السجل المحفوظ فورًا بحالة `200 OK` **بصفر أقفال وبصفر استهلاك لحصة Rate Limiting** وبصفر إشعار أو بث.
    - **ثانيًا — تهيئة أو قفل المحادثة والمشاركين لتسلسل الطلبات المتزامنة:**
-     - `INSERT INTO conversations (..., direct_pair_key) ... ON CONFLICT (direct_pair_key) DO NOTHING`
-     - `SELECT * FROM conversations WHERE direct_pair_key = $1 FOR UPDATE` (يسلسل جميع محاولات أول رسالة متزامنة لنفس الزوج).
+     - `INSERT INTO conversations (..., direct_pair_key) ... ON CONFLICT (direct_pair_key) WHERE conversation_type = 'direct' DO NOTHING` *(الشرط `WHERE conversation_type = 'direct'` إلزامي في PostgreSQL 16 وPGlite لمطابقة الفهرس الجزئي `uq_conversations_direct_pair` وتجنب خطأ `42P10`).*
+     - `SELECT * FROM conversations WHERE direct_pair_key = $1 AND conversation_type = 'direct' FOR UPDATE` (يسلسل جميع محاولات أول رسالة متزامنة لنفس الزوج).
      - `INSERT INTO conversation_participants ... ON CONFLICT (conversation_id, user_id) DO NOTHING` للطرفين، ثم `SELECT * FROM conversation_participants WHERE conversation_id = $1 ORDER BY user_id ASC FOR UPDATE` (الترتيب التصاعدي لـ `user_id` يمنع أي Deadlock).
    - **ثالثًا — فحص `Idempotency` الثاني تحت قفل `FOR UPDATE` (حاسم ضد سباق أول رسالة المتزامنة):**
      - فور امتلاك القفل، وقبل فحص سقف الرسائل وقبل استهلاك أي حصة Rate Limiting، يُعاد تنفيذ `SELECT ... FROM messages WHERE conversation_id = $convId AND sender_user_id = $senderId AND client_message_id = $clientMessageId`.

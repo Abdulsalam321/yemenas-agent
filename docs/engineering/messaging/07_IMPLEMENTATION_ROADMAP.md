@@ -11,16 +11,14 @@
 
 **يُمنع منعًا باتًا البدء بتعديل أي ملف تطبيقي في المرحلة 02 قبل استيفاء البوابات الثلاث التالية:**
 
-### البوابة 0A — خطة تهيئة Git وBaseline Commit (لا تُنفَّذ في COMMAND 01)
-بما أن [`01_BASELINE_AUDIT.md`](file:///c:/xampp/htdocs/the%20end/docs/engineering/messaging/01_BASELINE_AUDIT.md) أثبت عدم وجود `.git` في جذر المشروع (`C-13`)، تُنفَّذ الخطوات التالية فقط بعد اعتماد هذا التصميم وقبل فتح أي محرر شيفرة:
-1. مراجعة ملف [`.gitignore`](file:///c:/xampp/htdocs/the%20end/.gitignore) والتأكد من احتوائه صراحةً على: `.env`، `.data/`، `node_modules/`، `apps/web/.next/`، `apps/api/dist/`، `packages/shared/dist/`، `*.log`.
-2. أخذ نسخة احتياطية كاملة لمجلد قاعدة البيانات المحلية `.data/yamna-pg` خارج جذر المشروع.
-3. تشغيل `git init -b main` ثم فحص `git status` للتأكد من عدم تضمين أي أسرار أو بيانات شخصية.
-4. إنشاء لقطة الأساس: `git add .` ثم `git commit -m "chore: baseline snapshot before messaging architecture v2 (P0-P4 verified 134/134)"`.
-5. إنشاء فرع عمل معزول: `git checkout -b feat/messaging-p0-foundation`.
+### البوابة 0A — تهيئة Git والنسخة الاحتياطية المتسقة خارج `htdocs` (مكتملة ومُعاد التحقق منها ✓ — راجع [`PHASE_0A_GIT_AND_BACKUP_REPORT.md`](file:///c:/xampp/htdocs/the%20end/docs/engineering/messaging/PHASE_0A_GIT_AND_BACKUP_REPORT.md))
+تم تنفيذ البوابة 0A واسترداد خط الأساس القابل للبناء والتحقق منه بالكامل:
+1. تحديث [`.gitignore`](file:///c:/xampp/htdocs/the%20end/.gitignore) بإضافة `.data/` لضمان استبعاد `.env` و`.data/` و`apps/api/.data/` و`node_modules/` و`dist/` و`.next/` و`*.log` (`0` ملفات حساسة مضافة).
+2. نقل النسخة الاحتياطية المتسقة لقاعدة البيانات خارج نطاق خادم Apache (`C:\xampp\htdocs`) إلى مسار آمن معزول في `C:\Users\DigitalPoint\yamna-backups\2026-11-23-phase0a\yamna-pg` (`1,211` ملفًا، `30,971,305` بايت، `0` فروقات SHA-256 ضد الأصل وضد القاعدة الحية، والتحقق المنطقي بفتح نسخة مؤقتة معزولة في PGlite / PostgreSQL 16.4)، وإزالة النسخة المكشوفة سابقًا تحت `C:\xampp\htdocs\yamna-backups` بعد موافقة صريحة.
+3. تهيئة Git بفرع `main` (`117f17b`)، ثم استعادة الملف الأصلي الموثَّق تشفيريًا `apps/api/src/kernel/rate-limit.service.ts` (192 سطرًا بتطابق SHA-256 كامل ضد `dist/kernel/rate-limit.service.js` و`.js.map`) عبر `git worktree` في التزام أمامي غير هدّام على `main`: **`49deb6d91e0156f9fae997b33f6f622d38fd6fb2`** (`49deb6d`)، وتقديم فرع العمل `feat/messaging-p0-foundation` بـ `git merge --ff-only main` مع الحفاظ على جميع ملفات Phase 2A الـ 11 غير الملتزَمة (`0` فروقات SHA-256، وبلا إنشاء أي Commit للتنفيذ قبل المراجعة المستقلة).
 
-### البوابة 0B — اعتماد قرارات مالك المنتج (`PD-01` إلى `PD-05`)
-الحصول على موافقة صريحة من مالك المنتج على الخيارات الخمسة الموثقة في [`06_ARCHITECTURE_DECISIONS.md` (القسم 3)](file:///c:/xampp/htdocs/the%20end/docs/engineering/messaging/06_ARCHITECTURE_DECISIONS.md) (أو تعديل أي افتراضي منها قبل بدء البرمجة).
+### البوابة 0B — قرارات مالك المنتج (`PD-01` إلى `PD-05` — معتمدة ✓)
+تم اعتماد جميع قرارات مالك المنتج الخمسة (`PD-01`–`PD-05`) رسميًا بالخيارات الهندسية الموصى بها (انظر [`06_ARCHITECTURE_DECISIONS.md` (القسم 3)](file:///c:/xampp/htdocs/the%20end/docs/engineering/messaging/06_ARCHITECTURE_DECISIONS.md)): `PD-01` (الخيار أ، مع استبعاد ج قياسيًا)، `PD-02` (`3` رسائل + `10` طلبات/يوم)، `PD-03` (إخفاء مقتطف النص افتراضيًا)، `PD-04` (الخيار أ: قراءة فقط + إتاحة `POST /read`)، `PD-05` (اعتماد تحديث اختبارات `r4b`/`p2`/`p4` في `Phase 2B`).
 
 ### البوابة 0C — فحص خط الأساس البصري للواجهة الحالية (Pre-2D Baseline Browser QA)
 استعادة اتصال `chrome_devtools` MCP وتشغيل فحص قياس بصري حي على `MessagesPanel` **الحالية** عبر المقاسات (`320px/375px/768px/1024px/1440px` × `AR/EN`) لإغلاق الملاحظات غير المؤكدة في `01_BASELINE_AUDIT.md` **قبل بدء كتابة واجهة `Phase 2D`**. *(أما مصفوفة التحقق الـ 10 للواجهة الجديدة فتُشغَّل في بوابة القبول `Gate 2D-Exit` بعد إتمام `Phase 2D` وقبل الدمج — انظر [`05_UI_UX_SPECIFICATION.md` القسم 6](file:///c:/xampp/htdocs/the%20end/docs/engineering/messaging/05_UI_UX_SPECIFICATION.md)).*
@@ -31,7 +29,7 @@
 
 ```mermaid
 flowchart LR
-    G0["Phase 0: بوابات الإطلاق<br/>(0A Git Baseline + 0B موافقة PD-01..05)"]
+    G0["Phase 0: بوابات الإطلاق<br/>(0A Git Baseline ✓ + 0B PD-01..05 ✓)"]
     P2A["Phase 2A (P0)<br/>ترحيل 008 + messaging_rate_limits<br/>+ 7 فهارس (2 تفرد + 5 خطط EXPLAIN)<br/>+ legacy_read_at + 10 Checksums + Quarantine"]
     P2B["Phase 2B (P0)<br/>MessagingModule Backend<br/>+ Pagination + Incoming-Only Read<br/>+ Explicit Accept Only (409) + 1 Notif<br/>+ Race-Free Idempotency + Isolated RateLimit"]
     P2C["Phase 2C (P0)<br/>Shared (8 Events) + RealtimeGateway<br/>+ Block Cache Purge<br/>+ Active-Only Recovery"]
@@ -61,8 +59,8 @@ flowchart LR
 - **الاختبارات المطلوبة:**
   1. `messaging.migration.spec.ts`: زرع بيانات مسبقة في `direct_messages` (برسائل مقروءة بتواريخ مختلفة وغير مقروءة وعدة أزواج)، تشغيل الترحيل، التحقق من **الـ 10 Checksums الكاملة** (بما فيها بصمة الصف الكامل وفروقات غير المقروء لكل زوج و`legacy_read_at` واستمرارية `setval`).
   2. اختبار **التراجع الحامي للخصوصية**: إنشاء رسائل جديدة بعد `008` في محادثة مقبولة وأخرى في `pending_request` وثالثة في `declined`، تشغيل سكربت التراجع، وإثبات نسخ المقبولة فقط إلى `direct_messages` وبقاء **0 رسائل معلّقة و0 مرفوضة** داخل `direct_messages` (مع حفظها في `messaging_rollback_quarantine_messages`) وحذف `messaging_rate_limits` بلا مساس بـ `auth_rate_limits`.
-  3. **اختبارات صحة وتزامن قيود التفرد لـ 2 فهرس جزئي (`R-14`):** اختبار متزامن على `uq_conversations_direct_pair` و`uq_messages_idempotency` لإثبات منع ازدواجية الأزواج ومنع ازدواجية `client_message_id` (`SQLSTATE 23505`).
-  4. **اختبارات خطط الاستعلام والأداء عبر `EXPLAIN (ANALYZE, BUFFERS)` لـ 4 فهارس مراسلات + 1 فهرس تنظيف TTL (`R-14`):** بعد `ANALYZE` على عيّنة **50,000 رسالة / 200+ محادثة / 50+ مستخدمًا / 5,000 صف منتهي في `messaging_rate_limits`**، التحقق من المعايير المخصّصة لكل استعلام في [`03_DATABASE_AND_MIGRATION_DESIGN.md` (§4.1)](file:///c:/xampp/htdocs/the%20end/docs/engineering/messaging/03_DATABASE_AND_MIGRATION_DESIGN.md) (استخدام `idx_conv_part_inbox_order`، `idx_messages_conv_id_desc`، `idx_conv_part_user_unread`، `idx_conv_part_user_peer`، `idx_messaging_rate_limits_expires`؛ صفر `Seq Scan` على `messages` و`messaging_rate_limits`؛ وسقوف زمن `p95` وصفحات `shared hit + read` — **دون حظر أعمى على `Seq Scan` في الجداول الصغيرة المرافقة مثل `users`/`blocks`**).
+  3. **اختبارات صحة وتزامن قيود التفرد لـ 2 فهرس جزئي وهدف التعارض في PostgreSQL 16 (`R-14`, `R-16`):** اختبار متزامن على `uq_conversations_direct_pair` و`uq_messages_idempotency` لإثبات منع ازدواجية الأزواج ومنع ازدواجية `client_message_id` (`SQLSTATE 23505`)، مع إثبات أن هدف التعارض الجزئي المصحّح `ON CONFLICT (direct_pair_key) WHERE conversation_type = 'direct' DO NOTHING` يعمل بنجاح في PostgreSQL 16 وPGlite (بينما يُرفض الشكل غير المصحّح بدون `WHERE` بـ `SQLSTATE 42P10`)، والتحقق من مطابقة تعريفات الفهارس السبعة في `pg_indexes` ومن عدم تأثر `auth_rate_limits`.
+  4. **اختبارات خطط الاستعلام والأداء عبر `EXPLAIN (ANALYZE, BUFFERS)` لـ 4 فهارس مراسلات + 1 فهرس تنظيف TTL وتوافق PGlite المستقل (`R-14`):** بعد `ANALYZE` على عيّنة **50,000 رسالة / 200+ محادثة / 50+ مستخدمًا / 5,000 صف منتهي في `messaging_rate_limits`** على قواعد بيانات اختبارية معزولة (PGlite بالذاكرة وعلى القرص المؤقت، مع دعم اختياري لـ `TEST_POSTGRES_URL` على خادم PostgreSQL 16 خارجي)، التحقق من المعايير المخصّصة لكل استعلام في [`03_DATABASE_AND_MIGRATION_DESIGN.md` (§4.1)](file:///c:/xampp/htdocs/the%20end/docs/engineering/messaging/03_DATABASE_AND_MIGRATION_DESIGN.md) (استخدام `idx_conv_part_inbox_order`، `idx_messages_conv_id_desc`، `idx_conv_part_user_unread`، `idx_conv_part_user_peer`، `idx_messaging_rate_limits_expires`؛ صفر `Seq Scan` على `messages` و`messaging_rate_limits`؛ وسقوف زمن `p95` وصفحات `shared hit + read` — **دون حظر أعمى على `Seq Scan` في الجداول الصغيرة المرافقة مثل `users`/`blocks`**).
 - **بوابة القبول:** 100% تطابق للـ 10 Checksums على PGlite وPostgreSQL + نجاح اختبار التراجع الحامي للخصوصية + نجاح اختبارات التفرد و`EXPLAIN (ANALYZE, BUFFERS)` + نجاح جميع الاختبارات الـ 134 الحالية بلا تراجع.
 
 ### المرحلة `2B` (P0 — بناء `MessagingModule` وفك الاقتران عن `SocialHub`)
@@ -125,19 +123,19 @@ flowchart LR
 
 **مسوّغات القرار:**
 - جميع المشكلات الـ 13 المؤكدة (`C-01`–`C-13`) حُسمت تقنيًا بحلول متماسكة وموثّقة عبر المستندات الستة (`02`–`07`).
-- اجتازت الوثائق **ثلاث جولات** من مراجعة Independent Architecture Reviewer (المحاور الـ 12 + جميع القضايا الـ 15 العابرة للوثائق `R-01`–`R-15`) دون بقاء أي تناقض تقني في العقود أو قاعدة البيانات أو التزامن أو الصلاحيات أو البث الفوري.
-- لا توجد قرارات تقنية حرجة غير محسومة؛ وتبقى فقط موافقات سياسة المنتج (`PD-01`–`PD-05` ذات التوصيات الافتراضية الجاهزة) وبوابات `0A` (Git) و`0C` (فحص الأساس قبل `2D`) و`2D-Exit` (المصفوفة الـ 10 قبل الدمج).
+- اجتازت الوثائق **ثلاث جولات** من مراجعة Independent Architecture Reviewer (المحاور الـ 12 + جميع القضايا الـ 16 العابرة للوثائق `R-01`–`R-16`) دون بقاء أي تناقض تقني في العقود أو قاعدة البيانات أو التزامن أو الصلاحيات أو البث الفوري.
+- لا توجد قرارات تقنية أو منتجية معلّقة؛ **اعتُمدت جميع قرارات مالك المنتج (`PD-01`–`PD-05` — Gate `0B ✓`) واكتملت البوابة `0A ✓`**، وتبقى فقط بوابات الفحص البصري `0C` (قبل `Phase 2D`) و`2D-Exit` (المصفوفة الـ 10 قبل دمج `Phase 2D`).
 
 ---
 
 ### الإجابات المباشرة على الأسئلة الخمسة الإلزامية (القسم 19)
 
-1. **ما القرارات التي تحتاج موافقة مالك المنتج؟**
-   - **`PD-01` (`R-11`):** سياسة رسائل الحساب بعد `anonymizeAccount` — الاختيار القياسي بين الخيارين المدعومين: **الخيار أ (الموصى به هندسيًا — الافتراضي):** إبقاء السجل مجهول الهوية «مستخدم محذوف» للقراءة فقط، أو **الخيار ب (البديل المدعوم):** محو `body_text` مع استثناء البلاغات المفتوحة؛ بينما يبقى **الخيار ج (الحذف الكامل)** **غير مدعوم صراحةً في المسار القياسي** (مرفوض لتعارضه مع `BR-MOD-07` و`BR-MSG-03`، ومقتصر حصريًا على تجاوز امتثال قانوني استثنائي بشرط 0 بلاغات مفتوحة وتدقيق إلزامي).
-   - **`PD-02`:** سقف عدد الرسائل في طلب مراسلة قبل القبول (الموصى به: `3` رسائل + حد يومي `10` طلبات جديدة).
-   - **`PD-03`:** تأكيد إخفاء مقتطف نص الرسالة من `notifications.payload_json` وإشعارات Push افتراضيًا حمايةً للخصوصية.
-   - **`PD-04`:** سلوك المحادثة التاريخية إذا غيّر المستلم سياسته لاحقًا إلى `friends_only` أو ألغى الصداقة (الموصى به — الخيار أ: تبقى للقراءة فقط مع `canSend: false` وإتاحة `POST /read` لتصفير العداد وحجب `dm:typing`؛ مقابل الخيار ب: استثناء المحادثات المقبولة سابقًا).
-   - **`PD-05`:** اعتماد تحديث الاختبارات الثلاثة القديمة (`r4b`, `p2`, `p4`) للانتقال من القراءة الضمنية على `GET` إلى `POST /read` وإنفاذ `message_requests`.
+1. **ما قرارات مالك المنتج (`PD-01`–`PD-05` — معتمدة بالكامل ✓)?**
+   - **`PD-01` (`R-11` — معتمد ✓):** **الخيار أ** (إبقاء السجل مجهول الهوية «مستخدم محذوف» للقراءة فقط، مع بقاء الخيار ب كبديل مستقبلي، وتثبيت **الخيار ج — الحذف الكامل** كغير مدعوم صراحةً في المسار القياسي ومقتصر حصريًا على تجاوز امتثال قانوني استثنائي بشرط 0 بلاغات مفتوحة وتدقيق إلزامي).
+   - **`PD-02` (معتمد ✓):** سقف `3` رسائل في طلب مراسلة قبل القبول + حد يومي `10` طلبات جديدة.
+   - **`PD-03` (معتمد ✓):** إخفاء مقتطف نص الرسالة من `notifications.payload_json` وإشعارات Push افتراضيًا حمايةً للخصوصية.
+   - **`PD-04` (معتمد ✓):** **الخيار أ** للمحادثة التاريخية عند التحوّل إلى `friends_only` أو إلغاء الصداقة (قراءة فقط مع `canSend: false` وإتاحة `POST /read` لتصفير العداد وحجب `dm:typing`).
+   - **`PD-05` (معتمد ✓):** تحديث الاختبارات الثلاثة القديمة (`r4b`, `p2`, `p4`) في `Phase 2B` للانتقال من القراءة الضمنية على `GET` إلى `POST /read` وإنفاذ `message_requests`.
 
 2. **ما التغييرات التي ستُنفَّذ في المرحلة 02؟**
    - تنفيذ نطاق **P0** بالكامل (`Phase 2A` ترحيل `008` غير الهدّام شاملةً `legacy_read_at` وجدول `messaging_rate_limits` المعزول والـ 7 فهارس مفصولة القبول و10 Checksums وحجر التراجع + `Phase 2B` بناء `MessagingModule` وفك الاقتران وإصلاح Pagination والقراءة للرسائل الواردة فقط و`message_requests` بقاعدة القبول الصريح فقط والتسلسل السداسي المقاوم لسباق `Idempotency` في أول رسالة وحدود المعدل المعزولة وفئة الإشعارات `messages` + `Phase 2C` تحديث عقود البث الفوري الثمانية والحظر اللحظي والاسترداد النشط فقط)، يليه نطاق **P1** (`Phase 2D` واجهة `features/messaging/`، Master-Detail للهاتف، البحث، إيصالات القراءة، الحالات الـ 12، المسارات، وتوحيد `i18n`). **تبقى ميزات P2 خارج المرحلة 02** حتى اعتماد مستقل.

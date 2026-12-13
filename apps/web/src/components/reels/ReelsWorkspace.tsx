@@ -3,7 +3,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { apiRequest, YamnaApiError } from '../../lib/api';
-import { formatRelativeTime } from '../../lib/format';
+import { formatCompactCount, formatRelativeTime } from '../../lib/format';
 import { Lang } from '../../lib/i18n';
 import {
   applyOptimisticReelLike,
@@ -11,21 +11,27 @@ import {
   isAbortLikeError,
 } from '../../lib/query-client';
 import { queryKeys } from '../../lib/query-keys';
+import { isPlainLeftClick, profileHref } from '../../lib/routes';
+import { shareFullVideoFile } from '../../lib/share-video';
 import {
   AlertTriangleIcon,
   BookmarkIcon,
   ChevronDownIcon,
   ChevronUpIcon,
   CommentIcon,
+  DownloadIcon,
+  EditIcon,
   EyeIcon,
   GlobeIcon,
   HeartIcon,
   LockIcon,
+  MessageCircleIcon,
   MusicNoteIcon,
   PlusIcon,
   ReelsIcon,
   SendIcon,
   ShareIcon,
+  ThumbUpIcon,
   TrashIcon,
   UserCheckIcon,
   UserPlusIcon,
@@ -34,11 +40,23 @@ import {
   XIcon,
 } from '../Icons';
 import { useRealtime } from '../RealtimeProvider';
+import { useReportContent } from '../../features/reports/ReportProvider';
 import { Avatar } from '../ui/Avatar';
 import { EmptyState } from '../ui/EmptyState';
+import { FacebookCommentsSection } from '../ui/FacebookCommentsSection';
+import type { CommentItemDto } from '../ui/PostCard';
+import type { ReactionType } from '../ui/ReactionBar';
 import { ReelCreatorModal } from './ReelCreatorModal';
 import { ReelVideoPlayer } from './ReelVideoPlayer';
-import { formatVideoClock, ReelCommentDto, ReelDto, ReelReportReason } from './types';
+import {
+  formatVideoClock,
+  REEL_REACTION_META,
+  REEL_REACTIONS_LIST,
+  ReelAudience,
+  ReelCommentDto,
+  ReelDto,
+  ReelReactionType,
+} from './types';
 
 export interface ReelsWorkspaceProps {
   lang: Lang;
@@ -55,17 +73,14 @@ export interface ReelsWorkspaceProps {
   onFeedback: (type: 'success' | 'error', msg: string) => void;
 }
 
-type ReelsFilter = 'discover' | 'saved' | 'drafts';
+type ReelsFilter = 'discover' | 'following' | 'saved' | 'drafts';
 
-const REPORT_REASONS: { code: ReelReportReason; ar: string; en: string }[] = [
-  { code: 'inappropriate', ar: 'محتوى غير لائق أو مخالف', en: 'Inappropriate content' },
-  { code: 'spam', ar: 'محتوى مزعج أو مكرر (سبام)', en: 'Spam or misleading' },
-  { code: 'harassment', ar: 'مضايقة أو تنمّر', en: 'Harassment or bullying' },
-  { code: 'hate_speech', ar: 'خطاب كراهية أو تحريض', en: 'Hate speech' },
-  { code: 'misinformation', ar: 'معلومات مضللة', en: 'Misinformation' },
-  { code: 'copyright', ar: 'انتهاك حقوق الملكية الفكرية', en: 'Copyright violation' },
-  { code: 'other', ar: 'سبب آخر', en: 'Other' },
-];
+interface FriendMini {
+  id: string;
+  username: string;
+  fullName: string;
+  avatarMediaId?: string | null;
+}
 
 export function ReelsWorkspace({
   lang,
@@ -78,28 +93,35 @@ export function ReelsWorkspace({
   const ar = lang === 'ar';
   const queryClient = useQueryClient();
   const { joinRoom, leaveRoom } = useRealtime();
+  const { openReport } = useReportContent();
 
   const [filter, setFilter] = useState<ReelsFilter>('discover');
   const [activeTag, setActiveTag] = useState<string | null>(null);
+  const [activeAudio, setActiveAudio] = useState<string | null>(null);
   const [activeIdx, setActiveIdx] = useState(0);
   const [busyAction, setBusyAction] = useState(false);
 
-  // Shared audio mute preference across Reels session
+  // Playback session controls (shared across Reels stream)
   const [muted, setMuted] = useState(false);
+  const [playbackRate, setPlaybackRate] = useState(1);
+  const [autoAdvance, setAutoAdvance] = useState(false);
+
+  // Companion panel tab on 768px-1359px laptops (Comments vs Up-Next Queue)
+  const [panelTab, setPanelTab] = useState<'comments' | 'queue'>('comments');
+  const [reactTrayOpen, setReactTrayOpen] = useState(false);
 
   // Modals & Drawers
   const [creatorOpen, setCreatorOpen] = useState(false);
   const [mobileCommentsOpen, setMobileCommentsOpen] = useState(false);
   const [shareModalReel, setShareModalReel] = useState<ReelDto | null>(null);
   const [shareCaption, setShareCaption] = useState('');
-  const [reportModalReel, setReportModalReel] = useState<ReelDto | null>(null);
-  const [reportReason, setReportReason] = useState<ReelReportReason>('inappropriate');
-  const [reportDetails, setReportDetails] = useState('');
+  const [sentToFriendIds, setSentToFriendIds] = useState<Record<string, boolean>>({});
+  const [editModalReel, setEditModalReel] = useState<ReelDto | null>(null);
+  const [editCaption, setEditCaption] = useState('');
+  const [editHashtags, setEditHashtags] = useState('');
+  const [editAudioTitle, setEditAudioTitle] = useState('');
+  const [editAudience, setEditAudience] = useState<ReelAudience>('public');
   const [expandedCaption, setExpandedCaption] = useState(false);
-
-  // Comment composer local state
-  const [commentDraft, setCommentDraft] = useState('');
-  const [replyToCommentId, setReplyToCommentId] = useState<string | null>(null);
 
   // Touch swipe & Wheel throttle refs
   const touchStartYRef = useRef<number | null>(null);
@@ -117,9 +139,9 @@ export function ReelsWorkspace({
     [lang, onFeedback],
   );
 
-  // --- TanStack Query: Reels Feed + Active Reel Comments ---
+  // --- TanStack Query: Reels Feed + Active Reel Comments + Friends (for Share) ---
 
-  const reelsKey = queryKeys.reels.feed(filter, activeTag);
+  const reelsKey = queryKeys.reels.feed(filter, activeTag, activeAudio);
 
   const reelsQuery = useQuery<ReelDto[]>({
     queryKey: reelsKey,
@@ -130,9 +152,24 @@ export function ReelsWorkspace({
         endpoint = '/reels/drafts';
       } else {
         if (filter === 'saved') endpoint += '&savedOnly=true';
+        if (filter === 'following') endpoint += '&followingOnly=true';
         if (activeTag) endpoint += `&tag=${encodeURIComponent(activeTag)}`;
+        if (activeAudio) endpoint += `&audio=${encodeURIComponent(activeAudio)}`;
       }
       const res = await apiRequest<ReelDto[]>(endpoint, { token, lang, signal });
+      return res.data;
+    },
+  });
+
+  const shareFriendsQuery = useQuery<FriendMini[]>({
+    queryKey: queryKeys.profiles.friends(currentUser.username),
+    enabled: Boolean(token && shareModalReel),
+    staleTime: 45_000,
+    queryFn: async ({ signal }) => {
+      const res = await apiRequest<FriendMini[]>(
+        `/profiles/${encodeURIComponent(currentUser.username)}/friends`,
+        { token, lang, signal },
+      );
       return res.data;
     },
   });
@@ -149,7 +186,7 @@ export function ReelsWorkspace({
   useEffect(() => {
     setActiveIdx(0);
     deepLinkAppliedRef.current = null;
-  }, [filter, activeTag]);
+  }, [filter, activeTag, activeAudio]);
 
   useEffect(() => {
     if (initialReelId && reels.length > 0 && deepLinkAppliedRef.current !== initialReelId) {
@@ -162,6 +199,16 @@ export function ReelsWorkspace({
   }, [initialReelId, reels]);
 
   const activeReel: ReelDto | null = reels[activeIdx] ?? null;
+
+  // Canonical URL Sync as user scrolls/arrows across Reels (Facebook Reels pattern!)
+  useEffect(() => {
+    if (!activeReel || typeof window === 'undefined') return;
+    if (!window.location.pathname.startsWith('/reels')) return;
+    const canonical = `/reels/${encodeURIComponent(activeReel.id)}`;
+    if (window.location.pathname !== canonical) {
+      window.history.replaceState(null, '', canonical);
+    }
+  }, [activeReel?.id]);
 
   // Authenticated real-time subscription for currently viewed published reel
   useEffect(() => {
@@ -195,7 +242,7 @@ export function ReelsWorkspace({
 
   useEffect(() => {
     setExpandedCaption(false);
-    setReplyToCommentId(null);
+    setReactTrayOpen(false);
   }, [activeReel?.id, activeReel?.status]);
 
   const loadCommentsFor = useCallback(
@@ -216,7 +263,7 @@ export function ReelsWorkspace({
   // Desktop Keyboard Navigation (ArrowDown / ArrowUp / M to Mute)
   useEffect(() => {
     const onKey = (ev: KeyboardEvent) => {
-      if (creatorOpen || shareModalReel || reportModalReel) return;
+      if (creatorOpen || shareModalReel || editModalReel) return;
       const tagName = (ev.target as HTMLElement | null)?.tagName;
       if (tagName === 'INPUT' || tagName === 'TEXTAREA' || tagName === 'SELECT') return;
       if (ev.key === 'ArrowDown') {
@@ -231,7 +278,7 @@ export function ReelsWorkspace({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [creatorOpen, shareModalReel, reportModalReel, goNext, goPrev]);
+  }, [creatorOpen, shareModalReel, editModalReel, goNext, goPrev]);
 
   const handleStageWheel = (e: React.WheelEvent) => {
     if (Math.abs(e.deltaY) < 28) return;
@@ -256,7 +303,7 @@ export function ReelsWorkspace({
     else goPrev();
   };
 
-  // --- Real Backend Interaction Handlers (Optimistic Like/Save with Verified Rollback) ---
+  // --- Real Backend Interaction Handlers ---
 
   const updateReelsCache = useCallback(
     (updater: (prev: ReelDto[]) => ReelDto[]) => {
@@ -273,26 +320,44 @@ export function ReelsWorkspace({
   );
 
   const toggleLikeMutation = useMutation({
-    mutationFn: (reelId: string) =>
-      apiRequest<{ liked: boolean; likesCount: number }>(`/reels/${reelId}/like`, {
-        method: 'POST',
-        token,
-        lang,
-      }),
-    onMutate: async (reelId) => {
+    mutationFn: ({ reelId, reactionType }: { reelId: string; reactionType: ReelReactionType }) =>
+      apiRequest<{ liked: boolean; reactionType: ReelReactionType | null; likesCount: number }>(
+        `/reels/${reelId}/like`,
+        {
+          method: 'POST',
+          token,
+          lang,
+          body: { reactionType },
+        },
+      ),
+    onMutate: async ({ reelId, reactionType }) => {
       await queryClient.cancelQueries({ queryKey: reelsKey });
       const prev = queryClient.getQueryData<ReelDto[]>(reelsKey);
-      queryClient.setQueryData<ReelDto[]>(reelsKey, applyOptimisticReelLike(prev, reelId));
+      queryClient.setQueryData<ReelDto[]>(reelsKey, (list) => {
+        if (!list) return list;
+        return list.map((r) => {
+          if (r.id !== reelId) return r;
+          const current = r.viewerReaction ?? (r.viewerHasLiked ? 'like' : null);
+          if (current === reactionType) {
+            return { ...r, viewerHasLiked: false, viewerReaction: null, likesCount: Math.max(0, r.likesCount - 1) };
+          }
+          if (current) {
+            return { ...r, viewerHasLiked: true, viewerReaction: reactionType };
+          }
+          return { ...r, viewerHasLiked: true, viewerReaction: reactionType, likesCount: r.likesCount + 1 };
+        });
+      });
       return { prev };
     },
-    onSuccess: (res, reelId) => {
+    onSuccess: (res, { reelId }) => {
       patchLocalReel(reelId, (r) => ({
         ...r,
         viewerHasLiked: res.data.liked,
+        viewerReaction: res.data.reactionType,
         likesCount: res.data.likesCount,
       }));
     },
-    onError: (err, _reelId, ctx) => {
+    onError: (err, _vars, ctx) => {
       if (ctx?.prev) queryClient.setQueryData(reelsKey, ctx.prev);
       handleErr(err);
     },
@@ -335,9 +400,17 @@ export function ReelsWorkspace({
     },
   });
 
-  const onToggleLike = async (reel: ReelDto) => {
+  const onReactReel = async (reel: ReelDto, reactionType: ReelReactionType) => {
     if (toggleLikeMutation.isPending || reel.status !== 'published') return;
-    await toggleLikeMutation.mutateAsync(reel.id).catch(() => undefined);
+    setReactTrayOpen(false);
+    await toggleLikeMutation.mutateAsync({ reelId: reel.id, reactionType }).catch(() => undefined);
+  };
+
+  const onDoubleTapLike = (reel: ReelDto) => {
+    if (reel.status !== 'published') return;
+    if (!reel.viewerHasLiked) {
+      void toggleLikeMutation.mutateAsync({ reelId: reel.id, reactionType: 'love' }).catch(() => undefined);
+    }
   };
 
   const onToggleSave = async (reel: ReelDto) => {
@@ -409,24 +482,21 @@ export function ReelsWorkspace({
     [token, lang, patchLocalReel],
   );
 
-  const onSubmitComment = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!activeReel || !commentDraft.trim() || busyAction) return;
+  const onAddReelComment = async (reelId: string, text: string, parentCommentId?: string) => {
+    if (!text.trim() || busyAction) return;
     setBusyAction(true);
     try {
-      await apiRequest(`/reels/${activeReel.id}/comments`, {
+      await apiRequest(`/reels/${reelId}/comments`, {
         method: 'POST',
         token,
         lang,
         body: {
-          commentText: commentDraft.trim(),
-          ...(replyToCommentId ? { parentCommentId: replyToCommentId } : {}),
+          commentText: text.trim(),
+          ...(parentCommentId ? { parentCommentId } : {}),
         },
       });
-      setCommentDraft('');
-      setReplyToCommentId(null);
-      await loadCommentsFor(activeReel.id);
-      patchLocalReel(activeReel.id, (r) => ({ ...r, commentsCount: r.commentsCount + 1 }));
+      await loadCommentsFor(reelId);
+      patchLocalReel(reelId, (r) => ({ ...r, commentsCount: r.commentsCount + 1 }));
     } catch (err) {
       handleErr(err);
     } finally {
@@ -434,13 +504,74 @@ export function ReelsWorkspace({
     }
   };
 
-  const onDeleteComment = async (commentId: string) => {
-    if (!activeReel || busyAction) return;
+  const onEditReelComment = async (reelId: string, commentId: string, text: string) => {
+    if (!text.trim()) return;
+    try {
+      await apiRequest(`/reels/comments/${commentId}`, {
+        method: 'PATCH',
+        token,
+        lang,
+        body: { commentText: text.trim() },
+      });
+      await loadCommentsFor(reelId);
+    } catch (err) {
+      handleErr(err);
+    }
+  };
+
+  const onReactReelComment = async (
+    reelId: string,
+    commentId: string,
+    reactionType: ReactionType = 'like',
+  ) => {
+    try {
+      await apiRequest(`/reels/comments/${commentId}/like`, {
+        method: 'POST',
+        token,
+        lang,
+        body: { reactionType },
+      });
+      await loadCommentsFor(reelId);
+    } catch (err) {
+      handleErr(err);
+    }
+  };
+
+  const onDeleteReelComment = async (reelId: string, commentId: string) => {
+    if (busyAction) return;
     setBusyAction(true);
     try {
       await apiRequest(`/reels/comments/${commentId}`, { method: 'DELETE', token, lang });
-      await loadCommentsFor(activeReel.id);
-      patchLocalReel(activeReel.id, (r) => ({ ...r, commentsCount: Math.max(0, r.commentsCount - 1) }));
+      await loadCommentsFor(reelId);
+      patchLocalReel(reelId, (r) => ({ ...r, commentsCount: Math.max(0, r.commentsCount - 1) }));
+    } catch (err) {
+      handleErr(err);
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
+  const onSendReelToFriend = async (friend: FriendMini) => {
+    if (!shareModalReel || busyAction) return;
+    setBusyAction(true);
+    try {
+      const reelUrl = `${window.location.origin}/reels/${encodeURIComponent(shareModalReel.id)}`;
+      const msgBody = `🎬 شاهد هذا الريلز من ${shareModalReel.author.fullName}${shareModalReel.caption ? `:\n"${shareModalReel.caption.slice(0, 100)}"` : ''}\n${reelUrl}`;
+      await apiRequest(`/messages/${friend.id}`, {
+        method: 'POST',
+        token,
+        lang,
+        body: { bodyText: msgBody },
+      });
+      await apiRequest(`/reels/${shareModalReel.id}/share`, {
+        method: 'POST',
+        token,
+        lang,
+        body: { crossPostToFeed: false },
+      }).catch(() => undefined);
+      setSentToFriendIds((prev) => ({ ...prev, [friend.id]: true }));
+      patchLocalReel(shareModalReel.id, (r) => ({ ...r, sharesCount: r.sharesCount + 1 }));
+      onFeedback('success', ar ? `تم إرسال الريلز إلى ${friend.fullName} ✓` : `Sent Reel to ${friend.fullName} ✓`);
     } catch (err) {
       handleErr(err);
     } finally {
@@ -461,22 +592,26 @@ export function ReelsWorkspace({
       patchLocalReel(shareModalReel.id, (r) => ({ ...r, sharesCount: res.data.sharesCount }));
       if (crossPost) {
         void queryClient.invalidateQueries({ queryKey: queryKeys.feed.all });
+        void queryClient.invalidateQueries({ queryKey: ['profiles', 'posts'] });
       }
       if (!crossPost && navigator.clipboard) {
-        await navigator.clipboard.writeText(`${window.location.origin}/?reel=${shareModalReel.id}`).catch(() => undefined);
+        await navigator.clipboard
+          .writeText(`${window.location.origin}/reels/${encodeURIComponent(shareModalReel.id)}`)
+          .catch(() => undefined);
       }
       onFeedback(
         'success',
         crossPost
           ? ar
-            ? 'تمت مشاركة الريلز في موجزك العام!'
-            : 'Reel shared to your feed!'
+            ? 'تمت مشاركة الفيديو بالكامل كمنشور في موجزك العام!'
+            : 'Full Reel video shared to your feed!'
           : ar
-            ? 'تم نسخ رابط الريلز وتسجيل المشاركة.'
-            : 'Reel link copied!',
+            ? 'تم نسخ رابط الريلز المباشر وتسجيل المشاركة.'
+            : 'Direct Reel link copied!',
       );
       setShareModalReel(null);
       setShareCaption('');
+      setSentToFriendIds({});
     } catch (err) {
       handleErr(err);
     } finally {
@@ -484,20 +619,82 @@ export function ReelsWorkspace({
     }
   };
 
-  const onSubmitReport = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!reportModalReel || busyAction) return;
+  const onShareFullVideoExternally = async () => {
+    if (!shareModalReel || busyAction) return;
     setBusyAction(true);
     try {
-      await apiRequest(`/reels/${reportModalReel.id}/report`, {
-        method: 'POST',
+      const outcome = await shareFullVideoFile({
+        mediaId: shareModalReel.videoMediaId,
+        token,
+        title: ar ? `ريلز من ${shareModalReel.author.fullName}` : `Reel by ${shareModalReel.author.fullName}`,
+        text:
+          shareModalReel.caption?.trim() ||
+          (ar ? `شاهد هذا الريلز على يمنا (@${shareModalReel.author.username})` : `Watch this Reel on YAMNA (@${shareModalReel.author.username})`),
+      });
+      if (outcome !== 'cancelled') {
+        const res = await apiRequest<{ sharesCount: number }>(`/reels/${shareModalReel.id}/share`, {
+          method: 'POST',
+          token,
+          lang,
+          body: { crossPostToFeed: false },
+        }).catch(() => null);
+        if (res) {
+          patchLocalReel(shareModalReel.id, (r) => ({ ...r, sharesCount: res.data.sharesCount }));
+        }
+        onFeedback(
+          'success',
+          outcome === 'shared'
+            ? ar
+              ? 'تمت مشاركة ملف الفيديو بالكامل بنجاح!'
+              : 'Full video file shared!'
+            : ar
+              ? 'تم تجهيز وتنزيل ملف الفيديو بالكامل للمشاركة!'
+              : 'Full video file downloaded and ready to share!',
+        );
+        setShareModalReel(null);
+      }
+    } catch (err) {
+      handleErr(err);
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
+  const openEditModal = (reel: ReelDto) => {
+    setEditModalReel(reel);
+    setEditCaption(reel.caption ?? '');
+    setEditHashtags(reel.hashtags.map((t) => `#${t}`).join(' '));
+    setEditAudioTitle(reel.audioTitle);
+    setEditAudience(reel.audience);
+  };
+
+  const onSaveEditReel = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editModalReel || busyAction) return;
+    setBusyAction(true);
+    try {
+      const tags = Array.from(
+        new Set(
+          editHashtags
+            .split(/[\s,،]+/)
+            .map((s) => s.trim().replace(/^#+/, ''))
+            .filter(Boolean),
+        ),
+      ).slice(0, 15);
+      const res = await apiRequest<ReelDto>(`/reels/${editModalReel.id}`, {
+        method: 'PATCH',
         token,
         lang,
-        body: { reasonCode: reportReason, details: reportDetails.trim() || null },
+        body: {
+          caption: editCaption.trim() || null,
+          hashtags: tags,
+          audioTitle: editAudioTitle.trim() || null,
+          audience: editAudience,
+        },
       });
-      onFeedback('success', ar ? 'تم استلام بلاغك وتوثيقه لمراجعة فريق الإشراف.' : 'Report submitted for moderation review.');
-      setReportModalReel(null);
-      setReportDetails('');
+      patchLocalReel(editModalReel.id, () => res.data);
+      setEditModalReel(null);
+      onFeedback('success', ar ? 'تم تحديث بيانات الريلز بنجاح.' : 'Reel updated.');
     } catch (err) {
       handleErr(err);
     } finally {
@@ -542,126 +739,115 @@ export function ReelsWorkspace({
     }
   };
 
-  // Discoverable hashtags extracted cleanly from current feed
   const trendingTags = Array.from(new Set(reels.flatMap((r) => r.hashtags))).slice(0, 8);
   const activeComments = activeReel ? (commentsQuery.data ?? []) : [];
+  const activeReactionKey: ReelReactionType | null = activeReel
+    ? activeReel.viewerReaction ?? (activeReel.viewerHasLiked ? 'like' : null)
+    : null;
+  const activeReactionMeta = activeReactionKey ? REEL_REACTION_META[activeReactionKey] : null;
 
-  const renderCommentsSection = () => (
-    <div className="rl-comments-box">
-      <div className="rl-comments-list">
-        {commentsLoading ? (
-          <p className="ds-rail-empty">{ar ? 'جارٍ تحميل التعليقات...' : 'Loading comments...'}</p>
-        ) : activeComments.length === 0 ? (
-          <p className="ds-rail-empty">{ar ? 'كن أول من يعلّق على هذا الريلز.' : 'Be the first to comment.'}</p>
-        ) : (
-          activeComments.map((c) => (
-            <div key={c.id} className="ds-comment-row">
-              <Avatar name={c.author.fullName} mediaId={c.author.avatarMediaId} token={token} size="sm" />
-              <div style={{ flex: 1, minWidth: 0 }}>
-                <div className="comment-bubble">
-                  <button
-                    type="button"
-                    className="ds-author-name-btn"
-                    style={{ fontSize: '0.82rem', fontWeight: 800, display: 'block' }}
-                    onClick={() => onInspectProfile(c.author.username)}
-                  >
-                    {c.author.fullName}
-                  </button>
-                  <span>{c.commentText}</span>
-                </div>
-                <div className="ds-comment-actions">
-                  <span>{formatRelativeTime(c.createdAt, lang)}</span>
-                  <button
-                    type="button"
-                    className="ds-text-action"
-                    onClick={() => setReplyToCommentId(c.id)}
-                  >
-                    {ar ? 'رد' : 'Reply'}
-                  </button>
-                  {c.canDelete && (
-                    <button type="button" className="ds-text-action danger" onClick={() => void onDeleteComment(c.id)}>
-                      {ar ? 'حذف' : 'Delete'}
-                    </button>
-                  )}
-                </div>
-
-                {c.replies.length > 0 && (
-                  <div className="comment-replies">
-                    {c.replies.map((rep) => (
-                      <div key={rep.id} className="ds-comment-row">
-                        <Avatar name={rep.author.fullName} mediaId={rep.author.avatarMediaId} token={token} size="xs" />
-                        <div style={{ flex: 1, minWidth: 0 }}>
-                          <div className="comment-bubble">
-                            <strong style={{ fontSize: '0.78rem', display: 'block' }}>{rep.author.fullName}</strong>
-                            <span>{rep.commentText}</span>
-                          </div>
-                          <div className="ds-comment-actions">
-                            <span>{formatRelativeTime(rep.createdAt, lang)}</span>
-                            {rep.canDelete && (
-                              <button
-                                type="button"
-                                className="ds-text-action danger"
-                                onClick={() => void onDeleteComment(rep.id)}
-                              >
-                                {ar ? 'حذف' : 'Delete'}
-                              </button>
-                            )}
-                          </div>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
+  const renderQueueItems = () => (
+    <div className="stack" style={{ gap: '0.45rem' }}>
+      {reels.slice(0, 12).map((r, idx) => (
+        <button
+          key={r.id}
+          type="button"
+          className={`rl-queue-item ${idx === activeIdx ? 'active' : ''}`}
+          onClick={() => {
+            setActiveIdx(idx);
+            setPanelTab('comments');
+          }}
+        >
+          <Avatar name={r.author.fullName} mediaId={r.author.avatarMediaId} token={token} size="sm" />
+          <div style={{ flex: 1, minWidth: 0, textAlign: 'start' }}>
+            <div className="hm-trend-title" dir="auto">
+              {r.caption || r.author.fullName}
             </div>
-          ))
-        )}
-      </div>
-
-      {activeReel?.status === 'published' && (
-        <form onSubmit={onSubmitComment} className="rl-comment-form">
-          {replyToCommentId && (
-            <div className="row-inline" style={{ justifyContent: 'space-between', fontSize: '0.74rem', marginBottom: '0.3rem', color: 'var(--yamna-primary)' }}>
-              <span>{ar ? 'الرد على تعليق...' : 'Replying to comment...'}</span>
-              <button type="button" className="ds-text-action" onClick={() => setReplyToCommentId(null)}>
-                {ar ? 'إلغاء' : 'Cancel'}
-              </button>
+            <div className="hm-trend-meta">
+              <span dir="auto">{r.author.fullName}</span>
+              <span>·</span>
+              <span className="mono">{formatVideoClock(r.durationSeconds)}</span>
+              <span>·</span>
+              <span>{formatCompactCount(r.viewsCount, lang)} 👁</span>
             </div>
-          )}
-          <div className="ds-comment-input-row">
-            <input
-              className="ds-comment-pill-input"
-              placeholder={ar ? 'أضف تعليقًا على الريلز...' : 'Add a comment...'}
-              value={commentDraft}
-              onChange={(e) => setCommentDraft(e.target.value)}
-            />
-            <button type="submit" className="ds-send-btn" disabled={busyAction || !commentDraft.trim()} aria-label={ar ? 'إرسال' : 'Send'}>
-              <SendIcon size={15} />
-            </button>
           </div>
-        </form>
-      )}
+          {idx === activeIdx && <span className="rl-now-playing">{ar ? 'الآن' : 'Now'}</span>}
+        </button>
+      ))}
     </div>
   );
 
+  const mapReelCommentToItem = (c: ReelCommentDto): CommentItemDto => ({
+    id: c.id,
+    postId: c.reelId,
+    parentCommentId: c.parentCommentId,
+    author: c.author,
+    commentText: c.commentText,
+    isEdited: Boolean(c.isEdited),
+    reactionsCount: c.likesCount ?? 0,
+    reactionBreakdown: c.reactionBreakdown,
+    viewerReaction: c.viewerReaction ?? (c.viewerHasLiked ? 'like' : null),
+    canEdit: c.canEdit ?? c.author.id === currentUser.id,
+    canDelete: c.canDelete,
+    createdAt: c.createdAt,
+    replies: (c.replies ?? []).map(mapReelCommentToItem),
+  });
+
+  const renderCommentsSection = () => {
+    if (!activeReel) return null;
+    const mappedComments = activeComments.map(mapReelCommentToItem);
+    return (
+      <div className="rl-comments-box" data-reels-fb-comments="true">
+        <FacebookCommentsSection
+          postId={activeReel.id}
+          postAuthorId={activeReel.author.id}
+          commentsCount={activeReel.commentsCount}
+          comments={mappedComments}
+          commentsOpen
+          lang={lang}
+          token={token}
+          currentUser={currentUser}
+          busy={busyAction}
+          loading={commentsLoading}
+          allowCompose={activeReel.status === 'published'}
+          compactLayout
+          reportTargetType="reel_comment"
+          composerPlaceholder={ar ? 'أضف تعليقًا على الريلز...' : 'Add a comment...'}
+          onToggleComments={() => undefined}
+          onInspectAuthor={onInspectProfile}
+          onAddComment={onAddReelComment}
+          onEditComment={onEditReelComment}
+          onDeleteComment={(rid, cid) => void onDeleteReelComment(rid, cid)}
+          onReactComment={(rid, cid, type) => void onReactReelComment(rid, cid, type)}
+        />
+      </div>
+    );
+  };
+
   return (
     <div className="rl-workspace-root">
-      {/* Top Floating / Header Controls Strip */}
+      <h1 className="sr-only">{ar ? 'ريلز يمنا — الفيديوهات القصيرة' : 'YAMNA Reels'}</h1>
+
+      {/* Facebook-Exact Discovery Toolbar (For You / Following / Saved / Drafts + Create Reel) */}
       <div className="rl-toolbar">
-        <div className="rl-filter-pills">
+        <div className="rl-filter-pills" role="tablist" aria-label={ar ? 'تصفية الريلز' : 'Reels feed filters'}>
           {(
             [
-              { id: 'discover', label: ar ? 'استكشاف الريلز' : 'For You' },
+              { id: 'discover', label: ar ? 'لك' : 'For You' },
+              { id: 'following', label: ar ? 'أتابعهم' : 'Following' },
               { id: 'saved', label: ar ? 'المحفوظات' : 'Saved' },
-              { id: 'drafts', label: ar ? 'مسوداتي' : 'My Drafts' },
+              { id: 'drafts', label: ar ? 'مسوداتي' : 'Drafts' },
             ] as const
           ).map((f) => (
             <button
               key={f.id}
               type="button"
+              role="tab"
+              aria-selected={filter === f.id}
               className={`ds-filter-chip ${filter === f.id ? 'active' : ''}`}
               onClick={() => {
                 setActiveTag(null);
+                setActiveAudio(null);
                 setFilter(f.id);
               }}
             >
@@ -670,7 +856,16 @@ export function ReelsWorkspace({
           ))}
           {activeTag && (
             <button type="button" className="ds-filter-chip active" onClick={() => setActiveTag(null)}>
-              <span>#{activeTag}</span>
+              <span dir="auto">#{activeTag}</span>
+              <XIcon size={12} />
+            </button>
+          )}
+          {activeAudio && (
+            <button type="button" className="ds-filter-chip active" onClick={() => setActiveAudio(null)}>
+              <MusicNoteIcon size={12} />
+              <span dir="auto" style={{ maxWidth: 140, overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                {activeAudio}
+              </span>
               <XIcon size={12} />
             </button>
           )}
@@ -687,7 +882,7 @@ export function ReelsWorkspace({
         </button>
       </div>
 
-      {/* Main Responsive Stage: Empty / Loading / Active 3-Tier Reels Experience */}
+      {/* Main Responsive Stage */}
       {loading ? (
         <div className="rl-empty-card card">
           <span className="rl-spinner dark" />
@@ -698,35 +893,49 @@ export function ReelsWorkspace({
           <EmptyState
             icon={<ReelsIcon size={28} />}
             title={
-              filter === 'drafts'
+              filter === 'following'
                 ? ar
-                  ? 'لا توجد مسودات ريلز بعد'
-                  : 'No Reel Drafts'
-                : filter === 'saved'
+                  ? 'لا توجد ريلز من الحسابات التي تتابعها بعد'
+                  : 'No Reels from followed creators yet'
+                : filter === 'drafts'
                   ? ar
-                    ? 'لم تحفظ أي ريلز بعد'
-                    : 'No Saved Reels'
-                  : ar
-                    ? 'لا توجد فيديوهات ريلز متاحة حاليًا'
-                    : 'No Reels Yet'
+                    ? 'لا توجد مسودات ريلز بعد'
+                    : 'No Reel Drafts'
+                  : filter === 'saved'
+                    ? ar
+                      ? 'لم تحفظ أي ريلز بعد'
+                      : 'No Saved Reels'
+                    : ar
+                      ? 'لا توجد فيديوهات ريلز متاحة حاليًا'
+                      : 'No Reels Yet'
             }
             description={
-              ar
-                ? 'ابدأ بنشر أول فيديو ريلز قصير (حتى 3 دقائق) ليظهر هنا ويتفاعل معه مجتمع يمنا.'
-                : 'Publish your first short video Reel (up to 3 minutes) to kick off discovery.'
+              filter === 'following'
+                ? ar
+                  ? 'تابع صناع المحتوى في تبويب «لك» لتظهر مقاطعهم هنا فور نشرها.'
+                  : 'Follow creators in For You to see their Reels here.'
+                : ar
+                  ? 'ابدأ بنشر أول فيديو ريلز قصير (حتى 3 دقائق) ليظهر هنا ويتفاعل معه مجتمع يمنا.'
+                  : 'Publish your first short video Reel (up to 3 minutes) to kick off discovery.'
             }
             action={
-              <button type="button" className="btn btn-primary" onClick={() => setCreatorOpen(true)}>
-                <PlusIcon size={16} />
-                <span>{ar ? 'إنشاء أول ريلز' : 'Create First Reel'}</span>
-              </button>
+              filter === 'following' ? (
+                <button type="button" className="btn btn-primary" onClick={() => setFilter('discover')}>
+                  {ar ? 'تصفح تبويب «لك»' : 'Browse For You'}
+                </button>
+              ) : (
+                <button type="button" className="btn btn-primary" onClick={() => setCreatorOpen(true)}>
+                  <PlusIcon size={16} />
+                  <span>{ar ? 'إنشاء أول ريلز' : 'Create First Reel'}</span>
+                </button>
+              )
             }
           />
         </div>
       ) : (
         <div className="rl-studio-grid">
           {/* ==============================================================
-           * ZONE 1 (CENTER): 9:16 VERTICAL PLAYER + TOUCH SWIPE + WHEEL NAV
+           * ZONE 1 (CENTER): 9:16 VERTICAL PLAYER + DOUBLE-TAP LIKE + SWIPE
            * ============================================================== */}
           <div
             className="rl-stage-column"
@@ -746,11 +955,17 @@ export function ReelsWorkspace({
                 isActive={true}
                 shouldPreload={true}
                 muted={muted}
+                playbackRate={playbackRate}
+                autoAdvance={autoAdvance}
                 onToggleMute={() => setMuted((v) => !v)}
+                onCyclePlaybackRate={setPlaybackRate}
+                onToggleAutoAdvance={() => setAutoAdvance((v) => !v)}
+                onAutoAdvanceNext={goNext}
+                onDoubleTapLike={() => onDoubleTapLike(activeReel)}
                 onTelemetry={(sig) => onTelemetry(activeReel.id, sig)}
               />
 
-              {/* Intelligent Background Preload of ONLY the Next Adjacent Reel (zero full-list fetch) */}
+              {/* Intelligent Background Preload of ONLY Next Adjacent Reel */}
               {reels[activeIdx + 1] && (
                 <div style={{ display: 'none' }} aria-hidden="true">
                   <ReelVideoPlayer
@@ -788,10 +1003,14 @@ export function ReelsWorkspace({
                   type="button"
                   className={`rl-rail-btn ${activeReel.viewerHasLiked ? 'active' : ''}`}
                   aria-label={ar ? 'إعجاب' : 'Like'}
-                  onClick={() => void onToggleLike(activeReel)}
+                  onClick={() => void onReactReel(activeReel, activeReactionKey ?? 'love')}
                 >
-                  <HeartIcon size={22} filled={activeReel.viewerHasLiked} />
-                  <span>{activeReel.likesCount}</span>
+                  {activeReactionMeta && activeReactionKey !== 'like' ? (
+                    <span style={{ fontSize: '1.35rem', lineHeight: 1 }}>{activeReactionMeta.emoji}</span>
+                  ) : (
+                    <HeartIcon size={23} filled={activeReel.viewerHasLiked} />
+                  )}
+                  <span>{formatCompactCount(activeReel.likesCount, lang)}</span>
                 </button>
 
                 <button
@@ -800,18 +1019,21 @@ export function ReelsWorkspace({
                   aria-label={ar ? 'تعليق' : 'Comment'}
                   onClick={() => setMobileCommentsOpen(true)}
                 >
-                  <CommentIcon size={21} />
-                  <span>{activeReel.commentsCount}</span>
+                  <CommentIcon size={22} />
+                  <span>{formatCompactCount(activeReel.commentsCount, lang)}</span>
                 </button>
 
                 <button
                   type="button"
                   className="rl-rail-btn"
                   aria-label={ar ? 'مشاركة' : 'Share'}
-                  onClick={() => setShareModalReel(activeReel)}
+                  onClick={() => {
+                    setSentToFriendIds({});
+                    setShareModalReel(activeReel);
+                  }}
                 >
-                  <ShareIcon size={20} />
-                  <span>{activeReel.sharesCount}</span>
+                  <ShareIcon size={21} />
+                  <span>{formatCompactCount(activeReel.sharesCount, lang)}</span>
                 </button>
 
                 <button
@@ -820,34 +1042,61 @@ export function ReelsWorkspace({
                   aria-label={ar ? 'حفظ' : 'Save'}
                   onClick={() => void onToggleSave(activeReel)}
                 >
-                  <BookmarkIcon size={20} filled={activeReel.viewerHasSaved} />
-                  <span>{activeReel.savesCount}</span>
+                  <BookmarkIcon size={21} filled={activeReel.viewerHasSaved} />
+                  <span>{formatCompactCount(activeReel.savesCount, lang)}</span>
                 </button>
 
                 <div className="rl-rail-stat" title={ar ? 'المشاهدات' : 'Views'}>
                   <EyeIcon size={18} />
-                  <span>{activeReel.viewsCount}</span>
+                  <span>{formatCompactCount(activeReel.viewsCount, lang)}</span>
                 </div>
 
                 {!activeReel.author.isSelf && (
                   <button
                     type="button"
                     className="rl-rail-btn"
-                    aria-label={ar ? 'إبلاغ' : 'Report'}
-                    onClick={() => setReportModalReel(activeReel)}
+                    data-report-reel-mobile-btn="true"
+                    aria-label={ar ? 'إبلاغ عن محتوى مسيء' : 'Report abusive Reel'}
+                    title={ar ? 'إبلاغ' : 'Report'}
+                    onClick={() =>
+                      openReport({
+                        targetType: 'reel',
+                        targetId: activeReel.id,
+                        targetOwnerId: activeReel.author.id,
+                        targetOwnerName: activeReel.author.fullName,
+                        targetOwnerUsername: activeReel.author.username,
+                        targetPreview: activeReel.caption ?? activeReel.audioTitle,
+                      })
+                    }
                   >
-                    <AlertTriangleIcon size={18} />
+                    <AlertTriangleIcon size={19} />
+                    <span>{ar ? 'إبلاغ' : 'Report'}</span>
                   </button>
                 )}
+
+                {/* Spinning Audio Disc (Facebook/Instagram Reels Signature) */}
+                <button
+                  type="button"
+                  className="rl-audio-disc"
+                  aria-label={ar ? 'تصفية حسب الصوت' : 'Filter by audio'}
+                  title={activeReel.audioTitle}
+                  onClick={() => setActiveAudio((cur) => (cur === activeReel.audioTitle ? null : activeReel.audioTitle))}
+                >
+                  <MusicNoteIcon size={14} />
+                </button>
               </div>
 
-              {/* MOBILE OVERLAY: Bottom Creator Info + Expandable Description + Hashtags + Audio */}
+              {/* MOBILE OVERLAY: Bottom Creator Info + Caption + Hashtags + Audio */}
               <div className="rl-mobile-bottom-meta" onClick={(e) => e.stopPropagation()}>
                 <div className="row-inline" style={{ gap: '0.5rem', flexWrap: 'nowrap' }}>
-                  <button
-                    type="button"
+                  <a
+                    href={profileHref(activeReel.author.username)}
                     className="ds-author-trigger"
-                    onClick={() => onInspectProfile(activeReel.author.username)}
+                    onClick={(e) => {
+                      if (!isPlainLeftClick(e)) return;
+                      e.preventDefault();
+                      onInspectProfile(activeReel.author.username);
+                    }}
                   >
                     <Avatar
                       name={activeReel.author.fullName}
@@ -855,15 +1104,20 @@ export function ReelsWorkspace({
                       token={token}
                       size="sm"
                     />
-                  </button>
-                  <button
-                    type="button"
+                  </a>
+                  <a
+                    href={profileHref(activeReel.author.username)}
                     className="ds-author-name-btn"
-                    style={{ color: '#ffffff', fontWeight: 800, fontSize: '0.9rem' }}
-                    onClick={() => onInspectProfile(activeReel.author.username)}
+                    style={{ color: '#ffffff', fontWeight: 800, fontSize: '0.9rem', textDecoration: 'none' }}
+                    dir="auto"
+                    onClick={(e) => {
+                      if (!isPlainLeftClick(e)) return;
+                      e.preventDefault();
+                      onInspectProfile(activeReel.author.username);
+                    }}
                   >
                     {activeReel.author.fullName}
-                  </button>
+                  </a>
                   <VerifiedBlueBadge size={14} />
                   {!activeReel.author.isSelf && (
                     <button
@@ -888,6 +1142,7 @@ export function ReelsWorkspace({
 
                 {activeReel.caption && (
                   <p
+                    dir="auto"
                     className={`rl-overlay-caption ${expandedCaption ? 'expanded' : ''}`}
                     onClick={() => setExpandedCaption((v) => !v)}
                   >
@@ -902,6 +1157,7 @@ export function ReelsWorkspace({
                         key={tag}
                         type="button"
                         className="rl-tag-link"
+                        dir="auto"
                         onClick={() => setActiveTag(tag)}
                       >
                         #{tag}
@@ -910,10 +1166,14 @@ export function ReelsWorkspace({
                   </div>
                 )}
 
-                <div className="rl-overlay-audio">
+                <button
+                  type="button"
+                  className="rl-overlay-audio"
+                  onClick={() => setActiveAudio((cur) => (cur === activeReel.audioTitle ? null : activeReel.audioTitle))}
+                >
                   <MusicNoteIcon size={13} />
-                  <span>{activeReel.audioTitle}</span>
-                </div>
+                  <span dir="auto">{activeReel.audioTitle}</span>
+                </button>
               </div>
             </div>
 
@@ -946,15 +1206,20 @@ export function ReelsWorkspace({
           </div>
 
           {/* ==============================================================
-           * ZONE 2 (TABLET & DESKTOP): CREATOR INFO, INTERACTIONS & COMMENTS
+           * ZONE 2 (TABLET & DESKTOP): CREATOR INFO, 6 REACTIONS, COMMENTS & QUEUE
            * ============================================================== */}
           <aside className="card rl-info-panel">
             {/* Creator Header */}
             <div className="rl-creator-head">
-              <button
-                type="button"
+              <a
+                href={profileHref(activeReel.author.username)}
                 className="ds-person-link"
-                onClick={() => onInspectProfile(activeReel.author.username)}
+                style={{ textDecoration: 'none' }}
+                onClick={(e) => {
+                  if (!isPlainLeftClick(e)) return;
+                  e.preventDefault();
+                  onInspectProfile(activeReel.author.username);
+                }}
               >
                 <Avatar
                   name={activeReel.author.fullName}
@@ -964,14 +1229,16 @@ export function ReelsWorkspace({
                 />
                 <div style={{ minWidth: 0 }}>
                   <div className="row-inline" style={{ gap: '0.3rem', flexWrap: 'nowrap' }}>
-                    <strong className="post-author-name">{activeReel.author.fullName}</strong>
+                    <strong className="post-author-name" dir="auto">
+                      {activeReel.author.fullName}
+                    </strong>
                     <VerifiedBlueBadge size={14} />
                   </div>
                   <div className="mono" style={{ fontSize: '0.76rem', color: 'var(--yamna-text-secondary)' }}>
                     @{activeReel.author.username}
                   </div>
                 </div>
-              </button>
+              </a>
 
               {!activeReel.author.isSelf ? (
                 <button
@@ -995,19 +1262,30 @@ export function ReelsWorkspace({
                   )}
                 </button>
               ) : (
-                <button
-                  type="button"
-                  className="btn btn-danger btn-sm"
-                  disabled={busyAction}
-                  onClick={() => void onDeleteReel(activeReel)}
-                >
-                  <TrashIcon size={14} />
-                  <span>{ar ? 'حذف' : 'Delete'}</span>
-                </button>
+                <div className="row-inline" style={{ gap: '0.35rem' }}>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    disabled={busyAction}
+                    onClick={() => openEditModal(activeReel)}
+                  >
+                    <EditIcon size={14} />
+                    <span>{ar ? 'تعديل' : 'Edit'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-danger btn-sm"
+                    disabled={busyAction}
+                    aria-label={ar ? 'حذف الريلز' : 'Delete Reel'}
+                    onClick={() => void onDeleteReel(activeReel)}
+                  >
+                    <TrashIcon size={14} />
+                  </button>
+                </div>
               )}
             </div>
 
-            {/* Metadata + Description + Hashtags + Audio */}
+            {/* Metadata + Caption + Hashtags + Clickable Audio Track */}
             <div className="rl-meta-block">
               <div className="row-inline" style={{ gap: '0.45rem', fontSize: '0.76rem', color: 'var(--yamna-text-secondary)' }}>
                 <span>{formatRelativeTime(activeReel.createdAt, lang)}</span>
@@ -1036,7 +1314,11 @@ export function ReelsWorkspace({
                 <span className="mono">{formatVideoClock(activeReel.durationSeconds)}</span>
               </div>
 
-              {activeReel.caption && <p className="rl-panel-caption">{activeReel.caption}</p>}
+              {activeReel.caption && (
+                <p className="rl-panel-caption" dir="auto">
+                  {activeReel.caption}
+                </p>
+              )}
 
               {activeReel.hashtags.length > 0 && (
                 <div className="row-inline" style={{ gap: '0.35rem' }}>
@@ -1046,6 +1328,7 @@ export function ReelsWorkspace({
                       type="button"
                       className="badge badge-primary"
                       style={{ cursor: 'pointer' }}
+                      dir="auto"
                       onClick={() => setActiveTag(tag)}
                     >
                       #{tag}
@@ -1054,37 +1337,78 @@ export function ReelsWorkspace({
                 </div>
               )}
 
-              <div className="rl-audio-bar">
-                <MusicNoteIcon size={14} />
-                <span>{activeReel.audioTitle}</span>
-              </div>
-            </div>
-
-            {/* Real Metrics & Interactive Action Strip */}
-            <div className="rl-metrics-grid">
               <button
                 type="button"
-                className={`rl-metric-btn ${activeReel.viewerHasLiked ? 'active' : ''}`}
-                onClick={() => void onToggleLike(activeReel)}
+                className="rl-audio-bar"
+                title={ar ? 'عرض جميع الريلز بهذا الصوت' : 'Browse Reels with this audio'}
+                onClick={() => setActiveAudio((cur) => (cur === activeReel.audioTitle ? null : activeReel.audioTitle))}
               >
-                <HeartIcon size={18} filled={activeReel.viewerHasLiked} />
-                <strong>{activeReel.likesCount}</strong>
-                <span>{ar ? 'إعجاب' : 'Likes'}</span>
+                <span className="rl-audio-mini-disc" aria-hidden="true">
+                  <MusicNoteIcon size={12} />
+                </span>
+                <span dir="auto">{activeReel.audioTitle}</span>
               </button>
+            </div>
 
-              <div className="rl-metric-btn static">
-                <CommentIcon size={18} />
-                <strong>{activeReel.commentsCount}</strong>
-                <span>{ar ? 'تعليق' : 'Comments'}</span>
+            {/* 4-Action Engagement Strip with Facebook 6-Reaction Hover/Click Flyout */}
+            <div className="rl-metrics-grid">
+              <div
+                className="rl-react-anchor"
+                onMouseEnter={() => setReactTrayOpen(true)}
+                onMouseLeave={() => setReactTrayOpen(false)}
+              >
+                {reactTrayOpen && activeReel.status === 'published' && (
+                  <div className="rl-react-tray" role="group" aria-label={ar ? 'اختر تفاعلاً' : 'Choose reaction'}>
+                    {REEL_REACTIONS_LIST.map((r) => (
+                      <button
+                        key={r.type}
+                        type="button"
+                        className={`rl-react-opt ${activeReactionKey === r.type ? 'active' : ''}`}
+                        title={ar ? r.ar : r.en}
+                        aria-label={ar ? r.ar : r.en}
+                        onClick={() => void onReactReel(activeReel, r.type)}
+                      >
+                        {r.emoji}
+                      </button>
+                    ))}
+                  </div>
+                )}
+                <button
+                  type="button"
+                  className={`rl-metric-btn ${activeReel.viewerHasLiked ? 'active' : ''}`}
+                  style={{ width: '100%' }}
+                  onClick={() => void onReactReel(activeReel, activeReactionKey ?? 'love')}
+                >
+                  {activeReactionMeta ? (
+                    <span style={{ fontSize: '1.12rem', lineHeight: 1.1 }}>{activeReactionMeta.emoji}</span>
+                  ) : (
+                    <ThumbUpIcon size={18} />
+                  )}
+                  <strong>{formatCompactCount(activeReel.likesCount, lang)}</strong>
+                  <span>{activeReactionMeta ? (ar ? activeReactionMeta.ar : activeReactionMeta.en) : ar ? 'تفاعل' : 'React'}</span>
+                </button>
               </div>
+
+              <button
+                type="button"
+                className={`rl-metric-btn ${panelTab === 'comments' ? 'active' : ''}`}
+                onClick={() => setPanelTab('comments')}
+              >
+                <CommentIcon size={18} />
+                <strong>{formatCompactCount(activeReel.commentsCount, lang)}</strong>
+                <span>{ar ? 'تعليق' : 'Comments'}</span>
+              </button>
 
               <button
                 type="button"
                 className="rl-metric-btn"
-                onClick={() => setShareModalReel(activeReel)}
+                onClick={() => {
+                  setSentToFriendIds({});
+                  setShareModalReel(activeReel);
+                }}
               >
                 <ShareIcon size={17} />
-                <strong>{activeReel.sharesCount}</strong>
+                <strong>{formatCompactCount(activeReel.sharesCount, lang)}</strong>
                 <span>{ar ? 'مشاركة' : 'Shares'}</span>
               </button>
 
@@ -1094,39 +1418,77 @@ export function ReelsWorkspace({
                 onClick={() => void onToggleSave(activeReel)}
               >
                 <BookmarkIcon size={17} filled={activeReel.viewerHasSaved} />
-                <strong>{activeReel.savesCount}</strong>
-                <span>{ar ? 'حفظ' : 'Saves'}</span>
+                <strong>{formatCompactCount(activeReel.savesCount, lang)}</strong>
+                <span>{ar ? 'حفظ' : 'Save'}</span>
               </button>
             </div>
 
-            <div className="row-inline" style={{ justifyContent: 'space-between', fontSize: '0.78rem', color: 'var(--yamna-text-secondary)', paddingBlock: '0.35rem', borderBottom: '1px solid var(--yamna-border-subtle)' }}>
-              <span className="row-inline" style={{ gap: '0.3rem' }}>
-                <EyeIcon size={14} />
-                <span>
-                  {activeReel.viewsCount} {ar ? 'مشاهدة' : 'views'}
-                </span>
-              </span>
-
-              {!activeReel.author.isSelf && (
+            {/* Stats + Compact Companion Subtabs (Comments | Up Next on 768-1359px!) */}
+            <div className="rl-panel-subbar">
+              <div className="rl-panel-subtabs" role="tablist">
                 <button
                   type="button"
-                  className="ds-text-action"
-                  onClick={() => setReportModalReel(activeReel)}
+                  role="tab"
+                  aria-selected={panelTab === 'comments'}
+                  className={`rl-subtab-btn ${panelTab === 'comments' ? 'active' : ''}`}
+                  onClick={() => setPanelTab('comments')}
                 >
-                  <span className="row-inline" style={{ gap: '0.25rem' }}>
-                    <AlertTriangleIcon size={13} />
-                    <span>{ar ? 'إبلاغ عن المحتوى' : 'Report'}</span>
-                  </span>
+                  {ar ? `التعليقات (${activeReel.commentsCount})` : `Comments (${activeReel.commentsCount})`}
                 </button>
-              )}
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={panelTab === 'queue'}
+                  className={`rl-subtab-btn rl-subtab-queue-only ${panelTab === 'queue' ? 'active' : ''}`}
+                  onClick={() => setPanelTab('queue')}
+                >
+                  {ar ? `التالي (${reels.length})` : `Up Next (${reels.length})`}
+                </button>
+              </div>
+
+              <div className="row-inline" style={{ gap: '0.55rem', fontSize: '0.76rem', color: 'var(--yamna-text-secondary)' }}>
+                <span className="row-inline" style={{ gap: '0.25rem' }}>
+                  <EyeIcon size={13} />
+                  <span>
+                    {formatCompactCount(activeReel.viewsCount, lang)} {ar ? 'مشاهدة' : 'views'}
+                  </span>
+                </span>
+                {!activeReel.author.isSelf && (
+                  <button
+                    type="button"
+                    className="ds-text-action danger"
+                    data-report-reel-btn="true"
+                    style={{ display: 'inline-flex', alignItems: 'center', gap: '0.25rem', whiteSpace: 'nowrap' }}
+                    onClick={() =>
+                      openReport({
+                        targetType: 'reel',
+                        targetId: activeReel.id,
+                        targetOwnerId: activeReel.author.id,
+                        targetOwnerName: activeReel.author.fullName,
+                        targetOwnerUsername: activeReel.author.username,
+                        targetPreview: activeReel.caption ?? activeReel.audioTitle,
+                      })
+                    }
+                  >
+                    <AlertTriangleIcon size={13} />
+                    <span>{ar ? 'إبلاغ' : 'Report'}</span>
+                  </button>
+                )}
+              </div>
             </div>
 
-            {/* Comments Panel */}
-            {renderCommentsSection()}
+            {/* Active Companion Body: Comments OR Up-Next Queue */}
+            {panelTab === 'queue' ? (
+              <div className="rl-comments-list" style={{ paddingTop: '0.65rem' }}>
+                {renderQueueItems()}
+              </div>
+            ) : (
+              renderCommentsSection()
+            )}
           </aside>
 
           {/* ==============================================================
-           * ZONE 3 (DESKTOP >= 1280px): RELATED / UP-NEXT QUEUE & TAGS
+           * ZONE 3 (WIDE DESKTOP >= 1360px): PERMANENT UP-NEXT QUEUE & TAGS
            * ============================================================== */}
           <aside className="rl-queue-rail">
             <section className="card hm-widget-card">
@@ -1134,29 +1496,7 @@ export function ReelsWorkspace({
                 <ReelsIcon size={17} />
                 <h3>{ar ? 'قائمة الريلز التالية' : 'Up Next Reels'}</h3>
               </div>
-
-              <div className="stack" style={{ gap: '0.5rem' }}>
-                {reels.slice(0, 8).map((r, idx) => (
-                  <button
-                    key={r.id}
-                    type="button"
-                    className={`rl-queue-item ${idx === activeIdx ? 'active' : ''}`}
-                    onClick={() => setActiveIdx(idx)}
-                  >
-                    <Avatar name={r.author.fullName} mediaId={r.author.avatarMediaId} token={token} size="sm" />
-                    <div style={{ flex: 1, minWidth: 0, textAlign: 'start' }}>
-                      <div className="hm-trend-title">{r.caption || r.author.fullName}</div>
-                      <div className="hm-trend-meta">
-                        <span>{r.author.fullName}</span>
-                        <span>·</span>
-                        <span>{formatVideoClock(r.durationSeconds)}</span>
-                        <span>·</span>
-                        <span>{r.viewsCount} 👁</span>
-                      </div>
-                    </div>
-                  </button>
-                ))}
-              </div>
+              {renderQueueItems()}
             </section>
 
             {trendingTags.length > 0 && (
@@ -1170,6 +1510,7 @@ export function ReelsWorkspace({
                       key={tag}
                       type="button"
                       className={`ds-filter-chip ${activeTag === tag ? 'active' : ''}`}
+                      dir="auto"
                       onClick={() => setActiveTag((cur) => (cur === tag ? null : tag))}
                     >
                       #{tag}
@@ -1208,12 +1549,13 @@ export function ReelsWorkspace({
         </div>
       )}
 
-      {/* SHARE MODAL */}
+      {/* FACEBOOK-GRADE SHARE MODAL (Send in Messages + Cross-post + Copy Canonical Link) */}
       {shareModalReel && (
         <div
           className="fb-modal-backdrop"
           role="dialog"
           aria-modal="true"
+          aria-label={ar ? 'مشاركة الريلز' : 'Share Reel'}
           onClick={(ev) => {
             if (ev.target === ev.currentTarget) setShareModalReel(null);
           }}
@@ -1229,12 +1571,48 @@ export function ReelsWorkspace({
               </button>
             </header>
             <div className="fb-signup-body stack">
-              {shareModalReel.audience === 'public' && shareModalReel.author.accountVisibility === 'public' && (
+              {/* Send Directly to Friends in YAMNA Messages */}
+              <div>
+                <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem', fontSize: '0.84rem', fontWeight: 700, marginBottom: '0.45rem' }}>
+                  <MessageCircleIcon size={14} />
+                  <span>{ar ? 'إرسال مباشر في المحادثات' : 'Send in Messages'}</span>
+                </label>
+                {shareFriendsQuery.isPending ? (
+                  <p className="ds-rail-empty">{ar ? 'جاري تحميل الأصدقاء...' : 'Loading friends...'}</p>
+                ) : (shareFriendsQuery.data?.length ?? 0) === 0 ? (
+                  <p className="ds-rail-empty">{ar ? 'لا يوجد أصدقاء لإرسال الريلز إليهم.' : 'No friends to send to yet.'}</p>
+                ) : (
+                  <div className="rl-share-friends">
+                    {shareFriendsQuery.data!.slice(0, 6).map((fr) => (
+                      <div key={fr.id} className="rl-share-friend-row">
+                        <div className="row-inline" style={{ gap: '0.5rem', minWidth: 0 }}>
+                          <Avatar name={fr.fullName} mediaId={fr.avatarMediaId} token={token} size="sm" />
+                          <strong dir="auto" style={{ fontSize: '0.85rem', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                            {fr.fullName}
+                          </strong>
+                        </div>
+                        <button
+                          type="button"
+                          className={`btn btn-sm ${sentToFriendIds[fr.id] ? 'btn-secondary' : 'btn-primary'}`}
+                          disabled={busyAction || Boolean(sentToFriendIds[fr.id])}
+                          onClick={() => void onSendReelToFriend(fr)}
+                        >
+                          {sentToFriendIds[fr.id] ? (ar ? 'أُرسل ✓' : 'Sent ✓') : (ar ? 'إرسال' : 'Send')}
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {(shareModalReel.author.isSelf ||
+                (shareModalReel.audience === 'public' && shareModalReel.author.accountVisibility === 'public')) && (
                 <>
-                  <div className="form-group">
-                    <label>{ar ? 'أضف تعليقًا لمشاركته في الموجز (اختياري)' : 'Add a note for your feed (optional)'}</label>
+                  <div className="form-group" style={{ marginBottom: 0 }}>
+                    <label>{ar ? 'أضف تعليقًا مع الفيديو عند مشاركته في الموجز (اختياري)' : 'Add a caption for your feed (optional)'}</label>
                     <input
                       className="input"
+                      dir={shareCaption ? 'auto' : undefined}
                       placeholder={ar ? 'اكتب تعليقك...' : 'Say something...'}
                       value={shareCaption}
                       onChange={(e) => setShareCaption(e.target.value)}
@@ -1243,76 +1621,124 @@ export function ReelsWorkspace({
                   <button
                     type="button"
                     className="btn btn-primary btn-block"
+                    data-share-reel-feed-btn="true"
                     disabled={busyAction}
                     onClick={() => void onConfirmShare(true)}
                   >
                     <ShareIcon size={16} />
-                    <span>{ar ? 'مشاركة كمنشور في الموجز' : 'Share to Home Feed'}</span>
+                    <span>{ar ? 'مشاركة الفيديو بالكامل في الموجز' : 'Share Full Video to Home Feed'}</span>
                   </button>
                 </>
               )}
               <button
                 type="button"
                 className="btn btn-secondary btn-block"
+                data-share-reel-file-btn="true"
+                disabled={busyAction}
+                onClick={() => void onShareFullVideoExternally()}
+              >
+                <DownloadIcon size={16} />
+                <span>
+                  {busyAction
+                    ? ar
+                      ? 'جاري تجهيز ملف الفيديو بالكامل...'
+                      : 'Preparing full video file...'
+                    : ar
+                      ? 'مشاركة ملف الفيديو بالكامل (التطبيقات / الجهاز)'
+                      : 'Share Full Video File (Apps / Device)'}
+                </span>
+              </button>
+              <button
+                type="button"
+                className="btn btn-ghost btn-block"
                 disabled={busyAction}
                 onClick={() => void onConfirmShare(false)}
               >
-                {ar ? 'نسخ رابط الريلز' : 'Copy Reel Link'}
+                {ar ? 'نسخ رابط الريلز المباشر' : 'Copy Direct Reel Link'}
               </button>
             </div>
           </div>
         </div>
       )}
 
-      {/* MODERATION REPORT MODAL */}
-      {reportModalReel && (
+      {/* OWNER EDIT REEL MODAL */}
+      {editModalReel && (
         <div
           className="fb-modal-backdrop"
           role="dialog"
           aria-modal="true"
+          aria-label={ar ? 'تعديل الريلز' : 'Edit Reel'}
           onClick={(ev) => {
-            if (ev.target === ev.currentTarget) setReportModalReel(null);
+            if (ev.target === ev.currentTarget) setEditModalReel(null);
           }}
         >
           <div className="fb-signup-modal">
             <header className="fb-signup-header">
               <div>
-                <h2>{ar ? 'الإبلاغ عن ريلز مخالف' : 'Report Reel'}</h2>
-                <p>{ar ? 'يُحال البلاغ لفريق الإشراف ويوثّق في سجل التدقيق.' : 'Submitted to moderation & audit trail.'}</p>
+                <h2>{ar ? 'تعديل بيانات الريلز' : 'Edit Reel'}</h2>
+                <p>{ar ? 'عدّل الوصف، الهاشتاقات، اسم الصوت، أو الجمهور.' : 'Update caption, hashtags, audio title, or audience.'}</p>
               </div>
-              <button type="button" className="fb-circle-btn" onClick={() => setReportModalReel(null)}>
+              <button type="button" className="fb-circle-btn" onClick={() => setEditModalReel(null)}>
                 <XIcon size={17} />
               </button>
             </header>
-            <form onSubmit={onSubmitReport} className="fb-signup-body stack">
+            <form onSubmit={(e) => void onSaveEditReel(e)} className="fb-signup-body stack">
               <div className="form-group">
-                <label>{ar ? 'سبب الإبلاغ' : 'Reason'}</label>
-                <select
-                  className="select"
-                  value={reportReason}
-                  onChange={(e) => setReportReason(e.target.value as ReelReportReason)}
-                >
-                  {REPORT_REASONS.map((r) => (
-                    <option key={r.code} value={r.code}>
-                      {ar ? r.ar : r.en}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div className="form-group">
-                <label>{ar ? 'تفاصيل إضافية (اختياري)' : 'Additional details (optional)'}</label>
+                <label>{ar ? 'وصف الريلز' : 'Caption'}</label>
                 <textarea
                   className="input"
+                  dir={editCaption ? 'auto' : undefined}
                   rows={3}
-                  maxLength={500}
-                  value={reportDetails}
-                  onChange={(e) => setReportDetails(e.target.value)}
+                  maxLength={2000}
+                  value={editCaption}
+                  onChange={(e) => setEditCaption(e.target.value)}
                 />
               </div>
-              <button type="submit" className="btn btn-danger btn-block" disabled={busyAction}>
-                <AlertTriangleIcon size={15} />
-                <span>{ar ? 'إرسال البلاغ' : 'Submit Report'}</span>
-              </button>
+              <div className="form-group">
+                <label>{ar ? 'الهاشتاقات' : 'Hashtags'}</label>
+                <input
+                  className="input"
+                  dir={editHashtags ? 'auto' : undefined}
+                  placeholder="#اليمن #صنعاء #يمنا"
+                  value={editHashtags}
+                  onChange={(e) => setEditHashtags(e.target.value)}
+                />
+              </div>
+              <div className="grid-2" style={{ gap: '0.6rem' }}>
+                <div className="form-group">
+                  <label>{ar ? 'اسم الصوت' : 'Audio Title'}</label>
+                  <input
+                    className="input"
+                    dir={editAudioTitle ? 'auto' : undefined}
+                    maxLength={140}
+                    value={editAudioTitle}
+                    onChange={(e) => setEditAudioTitle(e.target.value)}
+                  />
+                </div>
+                <div className="form-group">
+                  <label>{ar ? 'الجمهور' : 'Audience'}</label>
+                  <select
+                    className="select"
+                    value={editAudience}
+                    onChange={(e) => setEditAudience(e.target.value as ReelAudience)}
+                  >
+                    {currentUser.accountVisibility !== 'private' && (
+                      <option value="public">{ar ? 'عام' : 'Public'}</option>
+                    )}
+                    <option value="followers">{ar ? 'المتابعون' : 'Followers'}</option>
+                    <option value="friends">{ar ? 'الأصدقاء' : 'Friends'}</option>
+                    <option value="only_me">{ar ? 'أنا فقط' : 'Only me'}</option>
+                  </select>
+                </div>
+              </div>
+              <div className="row-inline" style={{ justifyContent: 'flex-end', gap: '0.5rem' }}>
+                <button type="button" className="btn btn-secondary" onClick={() => setEditModalReel(null)}>
+                  {ar ? 'إلغاء' : 'Cancel'}
+                </button>
+                <button type="submit" className="btn btn-primary" disabled={busyAction}>
+                  {ar ? 'حفظ التعديلات' : 'Save Changes'}
+                </button>
+              </div>
             </form>
           </div>
         </div>
@@ -1335,6 +1761,7 @@ export function ReelsWorkspace({
             } else {
               setFilter('discover');
               setActiveTag(null);
+              setActiveAudio(null);
               queryClient.setQueryData<ReelDto[]>(queryKeys.reels.feed('discover', null), (prev) => [
                 created,
                 ...(prev ?? []).filter((x) => x.id !== created.id),

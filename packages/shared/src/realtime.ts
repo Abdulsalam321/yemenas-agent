@@ -10,10 +10,36 @@ export const REALTIME_EVENT_TYPES = {
   NOTIFICATION_READ: 'notification.read',
   NOTIFICATION_READ_ALL: 'notification.read_all',
 
-  // Direct Messages
+  // Direct Messages & Message Requests (Phase 2C + 2E Canonical Messaging Events)
   DM_CREATED: 'dm.created',
   DM_READ: 'dm.read',
+  DM_DELIVERED: 'dm.delivered',
   DM_TYPING: 'dm.typing',
+  DM_UPDATED: 'dm.updated',
+  DM_DELETED: 'dm.deleted',
+  DM_REACTION_UPDATED: 'dm.reaction_updated',
+  DM_PINNED: 'dm.pinned',
+  CONVERSATION_UPDATED: 'conversation.updated',
+  MESSAGE_REQUEST_CREATED: 'message_request.created',
+  MESSAGE_REQUEST_UPDATED: 'message_request.updated',
+  MESSAGE_REQUEST_ACCEPTED: 'message_request.accepted',
+  MESSAGE_REQUEST_REJECTED: 'message_request.rejected',
+  MESSAGING_CACHE_PURGE: 'messaging.cache_purge',
+
+  // Media Scanning (Phase 2F)
+  MEDIA_SCAN_COMPLETED: 'media.scan_completed',
+
+  // Interactive Messaging (Phase 2G)
+  POLL_UPDATED: 'poll.updated',
+  CHAT_EVENT_UPDATED: 'chat_event.updated',
+
+  // Individual 1:1 Calling (Phase 2H — CONF-04 Canonical Event Names ONLY)
+  CALL_INVITED: 'call.invited',
+  CALL_RINGING: 'call.ringing',
+  CALL_ACCEPTED: 'call.accepted',
+  CALL_ANSWERED_ELSEWHERE: 'call.answered_elsewhere',
+  CALL_SIGNAL: 'call.signal',
+  CALL_ENDED: 'call.ended',
 
   // Friend Requests
   FRIEND_REQUEST_CREATED: 'friend_request.created',
@@ -24,9 +50,11 @@ export const REALTIME_EVENT_TYPES = {
   // Posts, Comments, Reactions & Feeds
   POST_UPDATED: 'post.updated',
   POST_DELETED: 'post.deleted',
+  POST_SHARED: 'post.shared',
   POST_AUDIENCE_CHANGED: 'post.audience_changed',
   POST_REMOVED: 'post.removed',
   COMMENT_CREATED: 'comment.created',
+  COMMENT_UPDATED: 'comment.updated',
   COMMENT_DELETED: 'comment.deleted',
   REACTION_UPDATED: 'reaction.updated',
   FEED_NEW_AVAILABLE: 'feed.new_available',
@@ -85,24 +113,139 @@ export const REALTIME_ENVELOPE_EVENT = 'realtime:event' as const;
 
 export interface RealtimeDirectMessagePayload {
   id: string;
+  conversationId?: string;
   senderUserId: string;
   recipientUserId: string;
   bodyText: string;
+  clientMessageId?: string | null;
+  deliveryStatus?: 'sent' | 'delivered' | 'read';
+  deliveredAt?: string | null;
   readAt: string | null;
   createdAt: string;
+  viewerRequestStatus?: 'accepted' | 'pending_request' | 'declined';
+  peerRequestState?: 'accepted' | 'pending';
+  pendingMessagesCount?: number;
+  pendingMessagesLimit?: number;
 }
 
 export interface RealtimeDmReadPayload {
+  conversationId?: string;
   peerUserId: string;
   readerUserId: string;
+  lastReadMessageId?: string;
   readAt: string;
   markedCount: number;
 }
 
+export interface RealtimeDmDeliveredPayload {
+  conversationId: string;
+  messageId: string;
+  recipientUserId: string;
+  deliveredAt: string;
+}
+
+export interface RealtimeDmDeliveredCommand {
+  conversationId: string;
+  messageId: string;
+}
+
 export interface RealtimeDmTypingPayload {
+  conversationId?: string;
   senderUserId: string;
   recipientUserId: string;
   isTyping: boolean;
+}
+
+export interface RealtimeMessageRequestPeerMini {
+  id: string;
+  username: string;
+  fullName: string;
+  avatarMediaId: string | null;
+}
+
+export interface RealtimeMessageRequestCreatedPayload {
+  conversationId: string;
+  sender: RealtimeMessageRequestPeerMini;
+  messageId: string;
+  createdAt: string;
+  pendingMessagesCount: number;
+  pendingRequestsCount?: number;
+}
+
+export interface RealtimeMessageRequestUpdatedPayload {
+  conversationId: string;
+  senderUserId: string;
+  messageId: string;
+  createdAt: string;
+  pendingMessagesCount: number;
+  pendingRequestsCount?: number;
+}
+
+export interface RealtimeMessageRequestAcceptedPayload {
+  conversationId: string;
+  acceptedByUserId: string;
+  peerUserId: string;
+  acceptedAt: string;
+}
+
+export interface RealtimeMessageRequestRejectedPayload {
+  conversationId: string;
+  rejectedByUserId: string;
+  peerUserId: string;
+  rejectedAt: string;
+}
+
+export interface RealtimeMessagingCachePurgePayload {
+  scope: 'messaging';
+  peerUserId: string;
+  conversationId?: string;
+  reason: 'BLOCKED' | 'BILATERAL_BLOCK' | 'ACCOUNT_HIDDEN';
+}
+
+// Phase 2E Rich Messaging Event Payloads
+export interface RealtimeMessageReactionSummaryItem {
+  emoji: string;
+  count: number;
+  reactedBySelf?: boolean;
+}
+
+export interface RealtimeDmUpdatedPayload {
+  conversationId: string;
+  messageId: string;
+  bodyText: string;
+  editedAt: string;
+  editVersion: number;
+}
+
+export interface RealtimeDmDeletedPayload {
+  conversationId: string;
+  messageId: string;
+  scope: 'self' | 'everyone';
+  deletedAt: string;
+}
+
+export interface RealtimeDmReactionUpdatedPayload {
+  conversationId: string;
+  messageId: string;
+  actorId: string;
+  emoji: string | null;
+  reactionsSummary: RealtimeMessageReactionSummaryItem[];
+}
+
+export interface RealtimeDmPinnedPayload {
+  conversationId: string;
+  pinnedMessages: {
+    messageId: string;
+    pinnedByUserId: string | null;
+    pinnedAt: string;
+  }[];
+}
+
+export interface RealtimeConversationUpdatedPayload {
+  conversationId: string;
+  archivedAt: string | null;
+  mutedUntil: string | null;
+  pinnedAt: string | null;
 }
 
 export interface RealtimeFriendRequestPayload {
@@ -150,11 +293,13 @@ export interface RealtimePostRemovedPayload {
 }
 
 export interface RealtimeCachePurgePayload {
-  scope: 'post' | 'reel' | 'group' | 'user';
+  scope: 'post' | 'reel' | 'group' | 'user' | 'messaging';
   postId?: string;
   reelId?: string;
   groupId?: string;
   userId?: string;
+  peerUserId?: string;
+  conversationId?: string;
   reason: string;
 }
 
@@ -179,8 +324,25 @@ export interface RealtimeCommentDeletedPayload {
   targetType?: 'post' | 'reel';
 }
 
+export interface RealtimeCommentUpdatedPayload {
+  commentId: string;
+  postId: string;
+  authorId: string;
+  commentText: string;
+  isEdited: boolean;
+  updatedAt: string;
+  targetType?: 'post' | 'reel';
+}
+
+export interface RealtimePostSharedPayload {
+  postId: string;
+  sharesCount: number;
+  actorId: string;
+}
+
 export interface RealtimeReactionUpdatedPayload {
   targetType: 'post' | 'reel' | 'comment';
+  parentType?: 'post' | 'reel';
   targetId: string;
   postId?: string;
   reactionsCount: number;
@@ -244,4 +406,66 @@ export interface RealtimeRoomJoinRequest {
 
 export interface RealtimeRoomLeaveRequest {
   room: string;
+}
+
+export interface RealtimeMediaScanCompletedPayload {
+  mediaId: string;
+  scanStatus: 'clean' | 'quarantined' | 'scan_failed';
+  mimeType: string;
+  fileSizeBytes: number;
+  thumbnailUrl?: string | null;
+}
+
+export interface RealtimePollUpdatedPayload {
+  conversationId: string;
+  pollId: string;
+  messageId: string;
+  totalVotes: number;
+  isClosed: boolean;
+  closedAt: string | null;
+  options: Array<{ id: string; position: number; optionText: string; voteCount: number }>;
+}
+
+export interface RealtimeChatEventUpdatedPayload {
+  conversationId: string;
+  eventId: string;
+  messageId: string;
+  title: string;
+  status: 'scheduled' | 'cancelled';
+  startsAt: string;
+  endsAt: string | null;
+  timezone: string;
+  counts: { going: number; maybe: number; declined: number };
+}
+
+export interface RealtimeCallInvitedPayload {
+  callId: string;
+  conversationId: string;
+  callType: 'voice' | 'video';
+  callerUserId: string;
+  calleeUserId: string;
+  ringExpiresAt: string;
+  createdAt: string;
+}
+
+export interface RealtimeCallStatePayload {
+  callId: string;
+  conversationId: string;
+  state: 'ringing' | 'active' | 'ended' | 'rejected' | 'missed' | 'cancelled' | 'failed';
+  actorUserId?: string;
+  acceptedBySessionId?: string | null;
+  endReason?: string | null;
+  durationSeconds?: number | null;
+  occurredAt: string;
+}
+
+export interface RealtimeCallSignalPayload {
+  callId: string;
+  conversationId: string;
+  fromUserId: string;
+  fromSessionId: string;
+  kind: 'sdp_offer' | 'sdp_answer' | 'ice_candidate' | 'ice_restart';
+  payload?: unknown;
+  signalId?: string;
+  oversized?: boolean;
 }

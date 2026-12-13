@@ -88,4 +88,49 @@ export class LocalDiskStorageAdapter implements StorageAdapter {
       // Ignore already-absent object
     }
   }
+
+  /**
+   * Resolves a verified local path for streaming upload/scanning (strictly confined inside rootDir).
+   */
+  resolvePath(storageKey: string): string {
+    return this.resolveSafePath(storageKey);
+  }
+
+  /**
+   * Initializes an empty temporary file on disk for chunked resumable uploads (zero RAM buffering).
+   */
+  async initTempObject(tempStorageKey: string): Promise<void> {
+    const filePath = this.resolveSafePath(tempStorageKey);
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    await fs.promises.writeFile(filePath, Buffer.alloc(0));
+  }
+
+  /**
+   * Writes a single bounded chunk directly to disk at exact byte offset without holding the whole file in RAM.
+   */
+  async writeChunkAtOffset(tempStorageKey: string, offset: number, chunk: Buffer): Promise<void> {
+    const filePath = this.resolveSafePath(tempStorageKey);
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    const handle = await fs.promises.open(filePath, fs.existsSync(filePath) ? 'r+' : 'w+');
+    try {
+      await handle.write(chunk, 0, chunk.length, offset);
+    } finally {
+      await handle.close();
+    }
+  }
+
+  /**
+   * Atomically promotes a finalized temp upload file into its canonical object storage key.
+   */
+  async promoteFile(sourceKey: string, destinationKey: string): Promise<void> {
+    const src = this.resolveSafePath(sourceKey);
+    const dst = this.resolveSafePath(destinationKey);
+    fs.mkdirSync(path.dirname(dst), { recursive: true });
+    try {
+      await fs.promises.rename(src, dst);
+    } catch {
+      await fs.promises.copyFile(src, dst);
+      await fs.promises.unlink(src).catch(() => undefined);
+    }
+  }
 }

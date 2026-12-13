@@ -30,6 +30,7 @@ export interface UserMini {
   fullName: string;
   avatarMediaId: string | null;
   accountVisibility: 'public' | 'private';
+  mutualFriendsCount?: number;
 }
 
 interface UserMiniRow {
@@ -39,6 +40,7 @@ interface UserMiniRow {
   avatar_media_id?: string | number | null;
   account_visibility: 'public' | 'private';
   edge_id: string | number;
+  mutual_friends_count?: string | number | null;
 }
 
 function toMini(r: UserMiniRow): UserMini {
@@ -48,6 +50,9 @@ function toMini(r: UserMiniRow): UserMini {
     fullName: r.full_name,
     avatarMediaId: r.avatar_media_id !== null && r.avatar_media_id !== undefined ? String(r.avatar_media_id) : null,
     accountVisibility: r.account_visibility,
+    ...(r.mutual_friends_count !== undefined && r.mutual_friends_count !== null
+      ? { mutualFriendsCount: Number(r.mutual_friends_count) }
+      : {}),
   };
 }
 
@@ -88,7 +93,19 @@ export class SocialGraphService {
 
     params.push(safeLimit);
     const res = await this.db.query<UserMiniRow>(
-      `SELECT u.id AS edge_id, u.id, u.username, u.full_name, u.avatar_media_id, u.account_visibility
+      `SELECT u.id AS edge_id, u.id, u.username, u.full_name, u.avatar_media_id, u.account_visibility,
+              (
+                SELECT COUNT(*)::int
+                FROM friendships fv
+                JOIN friendships fu
+                  ON (CASE WHEN fv.user_one_id = $1::bigint THEN fv.user_two_id ELSE fv.user_one_id END)
+                   = (CASE WHEN fu.user_one_id = u.id THEN fu.user_two_id ELSE fu.user_one_id END)
+                JOIN users um
+                  ON um.id = (CASE WHEN fv.user_one_id = $1::bigint THEN fv.user_two_id ELSE fv.user_one_id END)
+                WHERE (fv.user_one_id = $1::bigint OR fv.user_two_id = $1::bigint)
+                  AND (fu.user_one_id = u.id OR fu.user_two_id = u.id)
+                  AND um.account_status IN ${VISIBLE_STATUSES_SQL}
+              ) AS mutual_friends_count
        FROM users u
        WHERE u.id <> $1::bigint
          AND u.account_status IN ${VISIBLE_STATUSES_SQL}
@@ -131,6 +148,32 @@ export class SocialGraphService {
       !relationship.isSelf &&
       (await this.rebac.canSendFriendRequest(auth.userId, target.id, relationship, privacy));
 
+    const friendsPreview = canViewFriendsList
+      ? (
+          await this.db.query<{
+            id: string | number;
+            username: string;
+            full_name: string;
+            avatar_media_id: string | number | null;
+          }>(
+            `SELECT u.id, u.username, u.full_name, u.avatar_media_id
+             FROM friendships f
+             JOIN users u ON u.id = CASE WHEN f.user_one_id = $1::bigint THEN f.user_two_id ELSE f.user_one_id END
+             WHERE (f.user_one_id = $1::bigint OR f.user_two_id = $1::bigint)
+               AND u.account_status IN ${VISIBLE_STATUSES_SQL}
+               AND ${this.rebac.blockFilterSql('u.id', '$2::bigint')}
+             ORDER BY f.id DESC
+             LIMIT 9`,
+            [target.id, auth.userId],
+          )
+        ).rows.map((r) => ({
+          id: String(r.id),
+          username: r.username,
+          fullName: r.full_name,
+          avatarMediaId: r.avatar_media_id !== null && r.avatar_media_id !== undefined ? String(r.avatar_media_id) : null,
+        }))
+      : [];
+
     return {
       id: target.id,
       username: target.username,
@@ -139,11 +182,17 @@ export class SocialGraphService {
       avatarMediaId: target.avatarMediaId,
       coverMediaId: target.coverMediaId,
       city: target.city,
+      hometown: target.hometown,
       workTitle: target.workTitle,
+      education: target.education,
+      relationshipStatus: target.relationshipStatus,
+      profileCategory: target.profileCategory,
       websiteUrl: target.websiteUrl,
+      pinnedPostId: target.pinnedPostId,
       accountVisibility: target.accountVisibility,
       joinedAt: target.createdAt,
       isSelf: relationship.isSelf,
+      friendsPreview,
       stats: {
         friendsCount: canViewFriendsList ? Number(c.friends) : null,
         followersCount: Number(c.followers),
@@ -175,7 +224,12 @@ export class SocialGraphService {
       avatarMediaId?: string | null;
       coverMediaId?: string | null;
       city?: string | null;
+      hometown?: string | null;
       workTitle?: string | null;
+      education?: string | null;
+      relationshipStatus?: string | null;
+      profileCategory?: string | null;
+      pinnedPostId?: string | null;
       websiteUrl?: string | null;
       accountVisibility?: 'public' | 'private';
     },
@@ -187,9 +241,25 @@ export class SocialGraphService {
       patch.avatarMediaId !== undefined ||
       patch.coverMediaId !== undefined ||
       patch.city !== undefined ||
+      patch.hometown !== undefined ||
       patch.workTitle !== undefined ||
+      patch.education !== undefined ||
+      patch.relationshipStatus !== undefined ||
+      patch.profileCategory !== undefined ||
+      patch.pinnedPostId !== undefined ||
       patch.websiteUrl !== undefined;
     this.authz.assertAccountCanPerform(auth, touchesIdentity ? 'write' : 'safety');
+
+    // Enforce ownership for pinned profile post
+    if (patch.pinnedPostId !== undefined && patch.pinnedPostId !== null) {
+      const pCheck = await this.db.query<{ id: string | number }>(
+        `SELECT id FROM posts WHERE id = $1::bigint AND author_user_id = $2::bigint AND group_id IS NULL AND page_id IS NULL AND status = 'published'`,
+        [patch.pinnedPostId, auth.userId],
+      );
+      if (pCheck.rows.length === 0) {
+        throw Errors.notFound('Post not eligible for pinning to profile.', 'المنشور غير متاح للتثبيت على ملفك الشخصي.');
+      }
+    }
 
     // Enforce strict media ownership & image-only type for Avatar and Cover
     for (const [field, mediaId] of [
@@ -223,11 +293,17 @@ export class SocialGraphService {
         avatar_media_id: string | number | null;
         cover_media_id: string | number | null;
         city: string | null;
+        hometown: string | null;
         work_title: string | null;
+        education: string | null;
+        relationship_status: string | null;
+        profile_category: string | null;
+        pinned_post_id: string | number | null;
         website_url: string | null;
         account_visibility: 'public' | 'private';
       }>(
-        `SELECT full_name, bio, avatar_media_id, cover_media_id, city, work_title, website_url, account_visibility
+        `SELECT full_name, bio, avatar_media_id, cover_media_id, city, hometown, work_title, education,
+                relationship_status, profile_category, pinned_post_id, website_url, account_visibility
          FROM users WHERE id = $1 FOR UPDATE`,
         [auth.userId],
       );
@@ -238,7 +314,12 @@ export class SocialGraphService {
       const nextAvatar = patch.avatarMediaId !== undefined ? patch.avatarMediaId : cur.avatar_media_id;
       const nextCover = patch.coverMediaId !== undefined ? patch.coverMediaId : cur.cover_media_id;
       const nextCity = patch.city !== undefined ? patch.city : cur.city;
+      const nextHometown = patch.hometown !== undefined ? patch.hometown : cur.hometown;
       const nextWork = patch.workTitle !== undefined ? patch.workTitle : cur.work_title;
+      const nextEducation = patch.education !== undefined ? patch.education : cur.education;
+      const nextRelStatus = patch.relationshipStatus !== undefined ? patch.relationshipStatus : cur.relationship_status;
+      const nextCategory = patch.profileCategory !== undefined ? patch.profileCategory : cur.profile_category;
+      const nextPinnedPost = patch.pinnedPostId !== undefined ? patch.pinnedPostId : cur.pinned_post_id;
       const nextWebsite = patch.websiteUrl !== undefined ? patch.websiteUrl : cur.website_url;
 
       const upd = await tx.query<{
@@ -247,7 +328,12 @@ export class SocialGraphService {
         avatar_media_id: string | number | null;
         cover_media_id: string | number | null;
         city: string | null;
+        hometown: string | null;
         work_title: string | null;
+        education: string | null;
+        relationship_status: string | null;
+        profile_category: string | null;
+        pinned_post_id: string | number | null;
         website_url: string | null;
         account_visibility: 'public' | 'private';
       }>(
@@ -258,12 +344,18 @@ export class SocialGraphService {
              avatar_media_id = $5,
              cover_media_id = $6,
              city = $7,
-             work_title = $8,
-             website_url = $9,
-             account_visibility = $10,
+             hometown = $8,
+             work_title = $9,
+             education = $10,
+             relationship_status = $11,
+             profile_category = $12,
+             pinned_post_id = $13,
+             website_url = $14,
+             account_visibility = $15,
              updated_at = NOW()
          WHERE id = $1
-         RETURNING full_name, bio, avatar_media_id, cover_media_id, city, work_title, website_url, account_visibility`,
+         RETURNING full_name, bio, avatar_media_id, cover_media_id, city, hometown, work_title, education,
+                   relationship_status, profile_category, pinned_post_id, website_url, account_visibility`,
         [
           auth.userId,
           nextFullName,
@@ -272,7 +364,12 @@ export class SocialGraphService {
           nextAvatar,
           nextCover,
           nextCity,
+          nextHometown,
           nextWork,
+          nextEducation,
+          nextRelStatus,
+          nextCategory,
+          nextPinnedPost,
           nextWebsite,
           nextVisibility,
         ],
@@ -297,7 +394,12 @@ export class SocialGraphService {
         avatarMediaId: u.avatar_media_id !== null ? String(u.avatar_media_id) : null,
         coverMediaId: u.cover_media_id !== null ? String(u.cover_media_id) : null,
         city: u.city,
+        hometown: u.hometown,
         workTitle: u.work_title,
+        education: u.education,
+        relationshipStatus: u.relationship_status,
+        profileCategory: u.profile_category,
+        pinnedPostId: u.pinned_post_id !== null ? String(u.pinned_post_id) : null,
         websiteUrl: u.website_url,
         accountVisibility: u.account_visibility,
         approvedPendingFollowers,
@@ -318,15 +420,18 @@ export class SocialGraphService {
       await tx.query(
         `INSERT INTO user_privacy_settings (
            user_id, who_can_send_friend_requests, who_can_message, who_can_see_friends_list,
-           default_post_audience, show_online_presence, updated_at
+           default_post_audience, show_online_presence, who_can_see_last_seen, send_read_receipts, who_can_call, updated_at
          )
-         VALUES ($1, $2, $3, $4, $5, $6, NOW())
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NOW())
          ON CONFLICT (user_id) DO UPDATE SET
            who_can_send_friend_requests = EXCLUDED.who_can_send_friend_requests,
            who_can_message = EXCLUDED.who_can_message,
            who_can_see_friends_list = EXCLUDED.who_can_see_friends_list,
            default_post_audience = EXCLUDED.default_post_audience,
            show_online_presence = EXCLUDED.show_online_presence,
+           who_can_see_last_seen = EXCLUDED.who_can_see_last_seen,
+           send_read_receipts = EXCLUDED.send_read_receipts,
+           who_can_call = EXCLUDED.who_can_call,
            updated_at = NOW()`,
         [
           auth.userId,
@@ -335,6 +440,9 @@ export class SocialGraphService {
           next.whoCanSeeFriendsList,
           next.defaultPostAudience,
           next.showOnlinePresence,
+          next.whoCanSeeLastSeen,
+          next.sendReadReceipts,
+          next.whoCanCall,
         ],
       );
 
@@ -740,7 +848,22 @@ export class SocialGraphService {
     }
 
     const res = await this.db.query<UserMiniRow>(
-      `SELECT f.id AS edge_id, u.id, u.username, u.full_name, u.avatar_media_id, u.account_visibility
+      `SELECT f.id AS edge_id, u.id, u.username, u.full_name, u.avatar_media_id, u.account_visibility,
+              CASE
+                WHEN u.id = $2::bigint THEN 0
+                ELSE (
+                  SELECT COUNT(*)::int
+                  FROM friendships fv
+                  JOIN friendships fu
+                    ON (CASE WHEN fv.user_one_id = $2::bigint THEN fv.user_two_id ELSE fv.user_one_id END)
+                     = (CASE WHEN fu.user_one_id = u.id THEN fu.user_two_id ELSE fu.user_one_id END)
+                  JOIN users um
+                    ON um.id = (CASE WHEN fv.user_one_id = $2::bigint THEN fv.user_two_id ELSE fv.user_one_id END)
+                  WHERE (fv.user_one_id = $2::bigint OR fv.user_two_id = $2::bigint)
+                    AND (fu.user_one_id = u.id OR fu.user_two_id = u.id)
+                    AND um.account_status IN ${VISIBLE_STATUSES_SQL}
+                )
+              END AS mutual_friends_count
        FROM friendships f
        JOIN users u ON u.id = CASE WHEN f.user_one_id = $1::bigint THEN f.user_two_id ELSE f.user_one_id END
        WHERE (f.user_one_id = $1::bigint OR f.user_two_id = $1::bigint)
@@ -930,6 +1053,53 @@ export class SocialGraphService {
              OR (sender_user_id = $2::bigint AND receiver_user_id = $1::bigint))`,
         [auth.userId, targetUserId],
       );
+
+      // Phase 2H: Mid-call bilateral block immediately tears down any active 1:1 call between the pair!
+      const endedCalls = await tx.query<{
+        id: string;
+        conversation_id: string | number;
+        started_at: string | Date | null;
+      }>(
+        `UPDATE calls
+         SET state = 'ended',
+             end_reason = 'blocked',
+             ended_at = NOW(),
+             duration_seconds = CASE
+               WHEN started_at IS NOT NULL THEN GREATEST(0, EXTRACT(EPOCH FROM (NOW() - started_at))::int)
+               ELSE NULL
+             END,
+             updated_at = NOW()
+         WHERE state IN ('initiated', 'ringing', 'active')
+           AND ((caller_user_id = $1::bigint AND callee_user_id = $2::bigint)
+             OR (caller_user_id = $2::bigint AND callee_user_id = $1::bigint))
+         RETURNING id, conversation_id, started_at`,
+        [auth.userId, targetUserId],
+      );
+      for (const c of endedCalls.rows) {
+        await tx.query(`DELETE FROM call_active_participants WHERE call_id = $1::uuid`, [c.id]);
+        await tx.query(
+          `INSERT INTO call_events (call_id, actor_user_id, event_type, metadata_json)
+           VALUES ($1::uuid, $2::bigint, 'ended_by_block', '{}'::jsonb)`,
+          [c.id, auth.userId],
+        );
+        await this.eventBus.publishAfterCommit(
+          tx,
+          { rooms: [DomainEventBus.userRoom(auth.userId), DomainEventBus.userRoom(targetUserId)] },
+          {
+            type: REALTIME_EVENT_TYPES.CALL_ENDED,
+            entityId: c.id,
+            actorId: auth.userId,
+            payload: {
+              callId: c.id,
+              conversationId: String(c.conversation_id),
+              state: 'ended',
+              endReason: 'blocked',
+              occurredAt: new Date().toISOString(),
+            },
+          },
+        );
+      }
+
       await this.eventBus.evictRoomsAfterCommit(tx, {
         kind: 'bilateral_block',
         userAId: auth.userId,

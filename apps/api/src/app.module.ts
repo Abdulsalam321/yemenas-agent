@@ -15,18 +15,27 @@ import { SessionAuthenticatorService } from './modules/authorization/session-aut
 import { HealthController } from './modules/health/health.controller';
 import { IdentityController } from './modules/identity/identity.controller';
 import { IdentityService } from './modules/identity/identity.service';
+import { CallingController } from './modules/calling/calling.controller';
+import { CallingService } from './modules/calling/calling.service';
 import { CommunitiesController } from './modules/communities/communities.controller';
 import { CommunitiesService } from './modules/communities/communities.service';
 import { ContentController } from './modules/content/content.controller';
 import { ContentService } from './modules/content/content.service';
-import { ChronologicalFeedStrategy } from './modules/content/feed.strategy';
+import { ChronologicalFeedStrategy, InterestRankedFeedStrategy } from './modules/content/feed.strategy';
 import { DiscoveryController } from './modules/discovery/discovery.controller';
 import { DiscoveryService } from './modules/discovery/discovery.service';
+import { ChatMediaUploadService } from './modules/media/chat-media-upload.service';
+import { MalwareScannerService } from './modules/media/malware-scanner.service';
 import { MediaController } from './modules/media/media.controller';
 import { MediaService } from './modules/media/media.service';
 import { LocalDiskStorageAdapter } from './modules/media/storage.adapter';
+import { MESSAGING_CONTROLLERS, MESSAGING_PROVIDERS } from './modules/messaging/messaging.module';
+import { ModerationController } from './modules/moderation/moderation.controller';
+import { ModerationService } from './modules/moderation/moderation.service';
 import { NotificationsController } from './modules/notifications/notifications.controller';
 import { NotificationsService } from './modules/notifications/notifications.service';
+import { ProductionOpsController } from './modules/ops/production-ops.controller';
+import { ProductionOpsService } from './modules/ops/production-ops.service';
 import { DomainEventBus } from './modules/realtime/domain-event-bus.service';
 import { PgListenNotifyAdapter } from './modules/realtime/pg-listen-notify.adapter';
 import { PresenceRegistryService } from './modules/realtime/presence-registry.service';
@@ -63,7 +72,11 @@ export class AppModule {
         CommunitiesController,
         DiscoveryController,
         SocialHubController,
+        ...MESSAGING_CONTROLLERS,
+        CallingController,
+        ProductionOpsController,
         ReelsController,
+        ModerationController,
         RealtimeTelemetryController,
       ],
       providers: [
@@ -105,13 +118,20 @@ export class AppModule {
         PermissionGuard,
         SocialGraphService,
         LocalDiskStorageAdapter,
+        MalwareScannerService,
+        ChatMediaUploadService,
         MediaService,
         ChronologicalFeedStrategy,
+        InterestRankedFeedStrategy,
         ContentService,
         CommunitiesService,
         DiscoveryService,
         SocialHubService,
+        ...MESSAGING_PROVIDERS,
+        CallingService,
+        ProductionOpsService,
         ReelsService,
+        ModerationService,
         IdentityService,
       ],
       exports: [
@@ -131,12 +151,18 @@ export class AppModule {
         DomainEventBus,
         NotificationsService,
         SocialGraphService,
+        MalwareScannerService,
+        ChatMediaUploadService,
         MediaService,
         ContentService,
         CommunitiesService,
         DiscoveryService,
         SocialHubService,
+        ...MESSAGING_PROVIDERS,
+        CallingService,
+        ProductionOpsService,
         ReelsService,
+        ModerationService,
         IdentityService,
       ],
     };

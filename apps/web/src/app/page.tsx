@@ -1,7 +1,16 @@
 'use client';
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { usePathname } from 'next/navigation';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { InboxFilterTab } from '../features/messaging/components/ConversationList';
+import { MiniChatDock } from '../features/messaging/components/MiniChatDock';
+import { GroupsWorkspace } from '../features/groups/components/GroupsWorkspace';
+import { NotificationsPopover } from '../features/notifications/components/NotificationsPopover';
+import { NotificationsWorkspace } from '../features/notifications/components/NotificationsWorkspace';
+import { ProfileWorkspace } from '../features/profile/components/ProfileWorkspace';
+import { AdminModerationQueue } from '../features/reports/components/AdminModerationQueue';
+import { ReportProvider, SupportInboxMenuItem } from '../features/reports/ReportProvider';
 import { AppSidebar, SidebarState } from '../components/AppSidebar';
 import { CommunitiesPanel } from '../components/CommunitiesPanel';
 import { DiscoveryPanel } from '../components/DiscoveryPanel';
@@ -9,9 +18,11 @@ import { FacebookAuthShell } from '../components/FacebookAuthShell';
 import { AppNavTab, FeedContentPanel } from '../components/FeedContentPanel';
 import {
   AdminIcon,
+  AppMenuGridIcon,
   BellIcon,
   BookmarkIcon,
   ChevronDownIcon,
+  CompassIcon,
   GlobeIcon,
   GroupsIcon,
   HomeFilledIcon,
@@ -27,9 +38,10 @@ import {
   UsersIcon,
   YamnaWordmark,
 } from '../components/Icons';
+import { TopbarMenuPopover } from '../components/TopbarMenuPopover';
 import { ReelsWorkspace } from '../components/reels/ReelsWorkspace';
+import { useRealtime } from '../components/RealtimeProvider';
 import { EventsPanel, MessagesPanel, PeerMini, SavedPostsPanel } from '../components/SocialHubPanels';
-import { SocialPrivacyPanel } from '../components/SocialPrivacyPanel';
 import { Avatar } from '../components/ui/Avatar';
 import { PageHeader } from '../components/ui/PageHeader';
 import { ToastBanner } from '../components/ui/Toast';
@@ -39,8 +51,10 @@ import { DICT, Lang } from '../lib/i18n';
 import { clearMediaBlobCache } from '../lib/media-cache';
 import {
   formatNotificationText,
+  NOTIFICATION_TYPES,
   NotificationItem,
   NotificationPreferences,
+  normalizeNotificationType,
 } from '../lib/notifications';
 import {
   applyOptimisticNotificationRead,
@@ -49,6 +63,7 @@ import {
   NotificationsInboxCacheData,
 } from '../lib/query-client';
 import { queryKeys } from '../lib/query-keys';
+import { isPlainLeftClick, profileHref, resolveRouteFromLocation, tabToHref } from '../lib/routes';
 
 interface UserDto {
   id: string;
@@ -123,6 +138,9 @@ const SIDEBAR_STORAGE_KEY = 'yamna_sidebar_state';
 
 export default function YamnaHomePage() {
   const queryClient = useQueryClient();
+  const pathname = usePathname() || '/';
+  const initialRoute = resolveRouteFromLocation(pathname);
+
   const [lang, setLang] = useState<Lang>('ar');
   const [darkMode, setDarkMode] = useState(false);
   const [apiHealthy, setApiHealthy] = useState<boolean | null>(null);
@@ -132,24 +150,35 @@ export default function YamnaHomePage() {
   const [refreshToken, setRefreshToken] = useState<string | null>(null);
   const [user, setUser] = useState<UserDto | null>(null);
 
-  const [memberTab, setMemberTab] = useState<AppNavTab>('feed');
+  const [memberTab, setMemberTab] = useState<AppNavTab>(initialRoute.tab);
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
   const [devHints, setDevHints] = useState<Record<string, string> | null>(null);
 
-  // Topbar Search, Notifications, Messages, Collapsible Sidebar, Mobile Drawer & Profile Routing
+  // Topbar Search, Notifications, Messages, Collapsible Sidebar, Mobile Drawer, Mini Chat Dock & Profile Routing
   const [sidebarState, setSidebarState] = useState<SidebarState>('expanded');
+  const [messagesSidebarOverride, setMessagesSidebarOverride] = useState<SidebarState | null>(null);
   const [storyCreatorSignal, setStoryCreatorSignal] = useState(0);
-  const [topSearchInput, setTopSearchInput] = useState('');
+  const [postCreatorSignal, setPostCreatorSignal] = useState(0);
+  const [topSearchInput, setTopSearchInput] = useState(initialRoute.exploreQuery ?? '');
   const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  const [exploreQuery, setExploreQuery] = useState('');
-  const [inspectedUsername, setInspectedUsername] = useState<string | null>(null);
+  const [exploreQuery, setExploreQuery] = useState(initialRoute.exploreQuery ?? '');
+  const [inspectedUsername, setInspectedUsername] = useState<string | null>(initialRoute.username);
+  const [profileDefaultTab, setProfileDefaultTab] = useState<'posts' | 'friends'>(
+    initialRoute.tab === 'social' && !initialRoute.username ? 'friends' : 'posts',
+  );
   const [activeChatPeer, setActiveChatPeer] = useState<PeerMini | null>(null);
-  const [initialReelId, setInitialReelId] = useState<string | null>(null);
+  const [initialChatPeerId, setInitialChatPeerId] = useState<string | null>(initialRoute.peerId);
+  const [initialMessagesFolder, setInitialMessagesFolder] = useState<InboxFilterTab>('all');
+  const [mobileChatOpen, setMobileChatOpen] = useState(false);
+  const [initialReelId, setInitialReelId] = useState<string | null>(initialRoute.reelId);
+  const [activeGroupId, setActiveGroupId] = useState<string | null>(initialRoute.groupId);
+  const [miniChatPeer, setMiniChatPeer] = useState<PeerMini | null>(null);
+  const [miniChatMinimized, setMiniChatMinimized] = useState(false);
 
-  const [openPopover, setOpenPopover] = useState<null | 'notifications' | 'account'>(null);
+  const [openPopover, setOpenPopover] = useState<null | 'menu' | 'notifications' | 'account'>(null);
   const [notifPopoverTab, setNotifPopoverTab] = useState<'inbox' | 'prefs'>('inbox');
 
   // Security dashboard state
@@ -195,19 +224,85 @@ export default function YamnaHomePage() {
     if (savedSidebar === 'expanded' || savedSidebar === 'compact' || savedSidebar === 'hidden') {
       setSidebarState(savedSidebar);
     }
+    const initialLoc = resolveRouteFromLocation(window.location.pathname, window.location.search);
+    if (initialLoc.exploreQuery) {
+      setExploreQuery(initialLoc.exploreQuery);
+      setTopSearchInput(initialLoc.exploreQuery);
+    }
+    if (window.location.pathname === '/messages') {
+      const folderParam = new URLSearchParams(window.location.search).get('folder');
+      if (folderParam === 'requests') {
+        setInitialMessagesFolder('requests');
+      }
+    }
+
+    const onPopState = () => {
+      const resolved = resolveRouteFromLocation(window.location.pathname, window.location.search);
+      setOpenPopover(null);
+      setMobileSearchOpen(false);
+      setMobileMenuOpen(false);
+      if (resolved.tab !== 'messages') {
+        setMessagesSidebarOverride(null);
+      }
+      setMemberTab(resolved.tab);
+      if (resolved.tab === 'social') {
+        setProfileDefaultTab(resolved.username ? 'posts' : 'friends');
+      }
+      if (resolved.username) {
+        setInspectedUsername(resolved.username);
+      }
+      if (resolved.peerId) {
+        setInitialChatPeerId(resolved.peerId);
+      }
+      if (resolved.reelId !== null) {
+        setInitialReelId(resolved.reelId);
+      }
+      setActiveGroupId(resolved.groupId);
+      if (resolved.exploreQuery !== null) {
+        setExploreQuery(resolved.exploreQuery);
+        setTopSearchInput(resolved.exploreQuery);
+      }
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
   }, []);
 
   const setAndPersistSidebarState = useCallback((next: SidebarState) => {
+    if (memberTab === 'messages') {
+      setMessagesSidebarOverride(next);
+      return;
+    }
     setSidebarState(next);
     window.localStorage.setItem(SIDEBAR_STORAGE_KEY, next);
-  }, []);
+  }, [memberTab]);
+
+  // Auto-collapse primary sidebar to compact icon rail in Messages workspace (like Messenger)
+  // while preserving the user's persisted Feed sidebar preference and allowing manual override.
+  const effectiveSidebarState: SidebarState =
+    memberTab === 'messages'
+      ? (messagesSidebarOverride ?? (sidebarState === 'hidden' ? 'hidden' : 'compact'))
+      : sidebarState;
 
   const openCreateStory = useCallback(() => {
     setOpenPopover(null);
     setMobileSearchOpen(false);
     setMobileMenuOpen(false);
     setMemberTab('feed');
+    if (typeof window !== 'undefined' && window.location.pathname !== '/') {
+      window.history.pushState(null, '', '/');
+    }
     setStoryCreatorSignal((n) => n + 1);
+  }, []);
+
+  const openCreatePost = useCallback(() => {
+    setOpenPopover(null);
+    setMobileSearchOpen(false);
+    setMobileMenuOpen(false);
+    setMemberTab('feed');
+    if (typeof window !== 'undefined' && window.location.pathname !== '/') {
+      window.history.pushState(null, '', '/');
+    }
+    setPostCreatorSignal((n) => n + 1);
   }, []);
 
   const toggleDarkMode = () => {
@@ -270,6 +365,57 @@ export default function YamnaHomePage() {
   );
 
   const isAuthenticated = Boolean(accessToken && user);
+  const {
+    isSelfOnline,
+    isBrowserOnline,
+    status: realtimeStatus,
+    refreshPresence,
+  } = useRealtime();
+
+  const myPrivacyQuery = useQuery<{ showOnlinePresence: boolean }>({
+    queryKey: queryKeys.profiles.privacy(),
+    enabled: isAuthenticated,
+    staleTime: 60_000,
+    queryFn: async ({ signal }) => {
+      const res = await apiRequest<{ showOnlinePresence: boolean }>('/privacy', {
+        token: accessToken!,
+        lang,
+        signal,
+      });
+      return res.data;
+    },
+  });
+
+  const showOnlinePresence = Boolean(myPrivacyQuery.data?.showOnlinePresence);
+  const selfOnlineVisible = isSelfOnline && showOnlinePresence;
+
+  const toggleOnlinePresenceMutation = useMutation({
+    mutationFn: (nextShow: boolean) =>
+      apiRequest<{ showOnlinePresence: boolean }>('/privacy', {
+        method: 'PATCH',
+        token: accessToken!,
+        lang,
+        body: { showOnlinePresence: nextShow },
+      }),
+    onSuccess: (res) => {
+      queryClient.setQueryData(queryKeys.profiles.privacy(), (prev: Record<string, unknown> | undefined) => ({
+        ...(prev ?? {}),
+        ...res.data,
+      }));
+      void refreshPresence();
+      setFeedback(
+        'success',
+        res.data.showOnlinePresence
+          ? ar
+            ? 'حالة «متصل الآن» مفعّلة للأصدقاء.'
+            : 'Online status is now visible to friends.'
+          : ar
+            ? 'تم إخفاء حالة الاتصال عن الآخرين.'
+            : 'Online status hidden.',
+      );
+    },
+    onError: handleApiError,
+  });
 
   // --- TanStack Query: Notifications & Topbar Counters (shared across topbar & panels) ---
 
@@ -477,7 +623,20 @@ export default function YamnaHomePage() {
     clearMediaBlobCache();
     saveTokens(access, refresh);
     await loadMemberData(access);
-    setMemberTab('feed');
+    if (typeof window !== 'undefined') {
+      const resolved = resolveRouteFromLocation(window.location.pathname, window.location.search);
+      setMemberTab(resolved.tab);
+      if (resolved.username) setInspectedUsername(resolved.username);
+      if (resolved.peerId) setInitialChatPeerId(resolved.peerId);
+      if (resolved.reelId) setInitialReelId(resolved.reelId);
+      setActiveGroupId(resolved.groupId);
+      if (resolved.exploreQuery) {
+        setExploreQuery(resolved.exploreQuery);
+        setTopSearchInput(resolved.exploreQuery);
+      }
+    } else {
+      setMemberTab('feed');
+    }
   };
 
   const clearSessionState = (reason = 'logout') => {
@@ -574,6 +733,64 @@ export default function YamnaHomePage() {
   const onMarkAllNotificationsRead = async () => {
     if (!accessToken) return;
     await markAllNotificationsReadMutation.mutateAsync().catch(() => undefined);
+  };
+
+  const onMarkNotificationUnread = async (notificationId: string) => {
+    if (!accessToken) return;
+    try {
+      await apiRequest(`/notifications/${notificationId}/unread`, { method: 'POST', token: accessToken, lang });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: queryKeys.notifications.all }),
+        queryClient.invalidateQueries({ queryKey: ['notifications', 'full-page'] }),
+      ]);
+    } catch (err) {
+      handleApiError(err);
+    }
+  };
+
+  const onDeleteNotification = async (notificationId: string) => {
+    if (!accessToken) return;
+    try {
+      await apiRequest(`/notifications/${notificationId}`, { method: 'DELETE', token: accessToken, lang });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: queryKeys.notifications.all }),
+        queryClient.invalidateQueries({ queryKey: ['notifications', 'full-page'] }),
+      ]);
+      setSuccessMsg(ar ? 'تمت إزالة الإشعار.' : 'Notification removed.');
+    } catch (err) {
+      handleApiError(err);
+    }
+  };
+
+  const onRespondFriendRequestFromNotif = async (
+    notification: NotificationItem,
+    requestId: string,
+    decision: 'accept' | 'reject',
+  ) => {
+    if (!accessToken) return;
+    try {
+      await apiRequest(`/friends/requests/${requestId}/${decision}`, {
+        method: 'POST',
+        token: accessToken,
+        lang,
+      });
+      if (!notification.readAt) {
+        await onMarkNotificationRead(notification.id);
+      }
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: queryKeys.friends.all }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.notifications.all }),
+        queryClient.invalidateQueries({ queryKey: ['notifications', 'full-page'] }),
+      ]);
+      setSuccessMsg(
+        decision === 'accept'
+          ? (ar ? 'تم قبول طلب الصداقة! أصبحتما صديقين الآن.' : 'Friend request accepted!')
+          : (ar ? 'تم تجاهل طلب الصداقة.' : 'Friend request removed.'),
+      );
+    } catch (err) {
+      handleApiError(err);
+      throw err;
+    }
   };
 
   const onToggleNotifPref = async (key: keyof NotificationPreferences, value: boolean) => {
@@ -865,11 +1082,20 @@ export default function YamnaHomePage() {
 
   const hasAdminAccess = Boolean(
     user &&
-    (user.permissions.includes('users:manage') ||
+    (user.permissions.includes('moderation:reports:read') ||
+      user.permissions.includes('users:manage') ||
       user.permissions.includes('audit:logs:read') ||
       user.permissions.includes('roles:assign:moderator') ||
       user.permissions.includes('roles:assign:admin')),
   );
+
+  const pushRouteUrl = (targetUrl: string) => {
+    if (typeof window === 'undefined') return;
+    const current = `${window.location.pathname}${window.location.search}`;
+    if (current !== targetUrl) {
+      window.history.pushState({ url: targetUrl }, '', targetUrl);
+    }
+  };
 
   const selectMemberTab = (tab: AppNavTab) => {
     clearFeedback();
@@ -878,8 +1104,27 @@ export default function YamnaHomePage() {
     setMobileMenuOpen(false);
     if (tab === 'social' && user) {
       setInspectedUsername(user.username);
+      setProfileDefaultTab('friends');
+    }
+    if (tab !== 'messages') {
+      setMessagesSidebarOverride(null);
+    }
+    if (tab === 'groups') {
+      setActiveGroupId(null);
     }
     setMemberTab(tab);
+    const targetUrl =
+      tab === 'messages'
+        ? tabToHref('messages', { peerId: activeChatPeer?.id ?? initialChatPeerId })
+        : tab === 'explore'
+          ? tabToHref('explore', { query: exploreQuery })
+          : tabToHref(tab);
+    pushRouteUrl(targetUrl);
+  };
+
+  const handleSelectGroupId = (groupId: string | null) => {
+    setActiveGroupId(groupId);
+    pushRouteUrl(tabToHref('groups', { groupId }));
   };
 
   const openProfile = (username: string) => {
@@ -887,24 +1132,128 @@ export default function YamnaHomePage() {
     setOpenPopover(null);
     setMobileSearchOpen(false);
     setMobileMenuOpen(false);
+    setMessagesSidebarOverride(null);
     setInspectedUsername(username);
+    setProfileDefaultTab('posts');
     setMemberTab('social');
+    pushRouteUrl(profileHref(username));
   };
 
-  const openChatWith = (peer: PeerMini) => {
+  const handleActiveChatPeerChange = useCallback((peer: PeerMini | null) => {
     setActiveChatPeer(peer);
-    selectMemberTab('messages');
+    if (!peer) {
+      setInitialChatPeerId(null);
+    }
+    if (typeof window !== 'undefined' && window.location.pathname.startsWith('/messages')) {
+      const nextUrl = peer?.id ? `/messages/${peer.id}` : '/messages';
+      if (window.location.pathname !== nextUrl) {
+        window.history.replaceState(null, '', nextUrl);
+      }
+    }
+  }, []);
+
+  const openChatWith = (peer: PeerMini, folder: InboxFilterTab = 'all') => {
+    setInitialMessagesFolder(folder);
+    setInitialChatPeerId(peer.id);
+    setActiveChatPeer(peer);
+    setMiniChatPeer(null);
+    setMemberTab('messages');
+    pushRouteUrl(tabToHref('messages', { peerId: peer.id }));
+  };
+
+  const openQuickChat = (peer: PeerMini) => {
+    if (typeof window !== 'undefined' && window.innerWidth >= 1024 && memberTab !== 'messages') {
+      setMiniChatPeer(peer);
+      setMiniChatMinimized(false);
+      return;
+    }
+    openChatWith(peer);
+  };
+
+  const onClickNotification = (n: NotificationItem) => {
+    if (!n.readAt) {
+      void onMarkNotificationRead(n.id);
+    }
+    setOpenPopover(null);
+    const canonical = normalizeNotificationType(n.notificationType);
+    if (canonical === NOTIFICATION_TYPES.DIRECT_MESSAGE_RECEIVED) {
+      const isRequest = Boolean(n.payload?.isRequest);
+      const payloadPeerId =
+        typeof n.payload?.peerUserId === 'string' && /^\d{1,19}$/.test(n.payload.peerUserId)
+          ? n.payload.peerUserId
+          : null;
+      const peerId = payloadPeerId ?? n.actor?.id ?? null;
+      setInitialMessagesFolder(isRequest ? 'requests' : 'all');
+      if (n.actor && peerId) {
+        openChatWith(
+          {
+            id: peerId,
+            username: n.actor.username,
+            fullName: n.actor.fullName,
+            avatarMediaId: null,
+          },
+          isRequest ? 'requests' : 'all',
+        );
+      } else if (peerId) {
+        setInitialChatPeerId(peerId);
+        selectMemberTab('messages');
+        if (typeof window !== 'undefined') {
+          window.history.replaceState(null, '', `/messages/${peerId}`);
+        }
+      } else {
+        selectMemberTab('messages');
+      }
+      return;
+    }
+    if (
+      canonical === NOTIFICATION_TYPES.FRIEND_REQUEST ||
+      canonical === NOTIFICATION_TYPES.FRIEND_ACCEPTED
+    ) {
+      selectMemberTab('social');
+      return;
+    }
+    if (
+      canonical === NOTIFICATION_TYPES.REEL_LIKED ||
+      canonical === NOTIFICATION_TYPES.REEL_COMMENTED
+    ) {
+      const reelId = typeof n.payload?.reelId === 'string' ? n.payload.reelId : null;
+      openReelById(reelId);
+      return;
+    }
+    if (canonical === NOTIFICATION_TYPES.GROUP_JOIN_APPROVED) {
+      selectMemberTab('groups');
+      return;
+    }
+    if (
+      canonical === NOTIFICATION_TYPES.COMMENT ||
+      canonical === NOTIFICATION_TYPES.COMMENT_REPLY ||
+      canonical === NOTIFICATION_TYPES.POST_REACTION
+    ) {
+      selectMemberTab('feed');
+    }
   };
 
   const openReelById = (reelId?: string | null) => {
     setInitialReelId(reelId ?? null);
-    selectMemberTab('reels');
+    clearFeedback();
+    setOpenPopover(null);
+    setMobileSearchOpen(false);
+    setMobileMenuOpen(false);
+    setMessagesSidebarOverride(null);
+    setMemberTab('reels');
+    pushRouteUrl(tabToHref('reels', { reelId: reelId ?? null }));
   };
 
   const searchTopic = (query: string) => {
     setTopSearchInput(query);
     setExploreQuery(query);
-    selectMemberTab('explore');
+    clearFeedback();
+    setOpenPopover(null);
+    setMobileSearchOpen(false);
+    setMobileMenuOpen(false);
+    setMessagesSidebarOverride(null);
+    setMemberTab('explore');
+    pushRouteUrl(tabToHref('explore', { query }));
   };
 
   const toggleNotificationsPopover = () => {
@@ -926,6 +1275,12 @@ export default function YamnaHomePage() {
   };
 
   return (
+    <ReportProvider
+      token={accessToken}
+      lang={lang}
+      currentUserId={user?.id ?? null}
+      onFeedback={setFeedback}
+    >
     <div className="yamna-shell">
       {/* =====================================================================
        * EXACT home.jpg STICKY TOP HEADER BAR
@@ -953,14 +1308,14 @@ export default function YamnaHomePage() {
                 </button>
 
                 {/* Desktop (>= 1024px) Reopen Sidebar Control (Only when Sidebar is Hidden) */}
-                {sidebarState === 'hidden' && (
+                {effectiveSidebarState === 'hidden' && (
                   <button
                     type="button"
                     className="fb-circle-btn ym-sidebar-reopen-btn"
                     data-sidebar-reopen="true"
                     title={ar ? 'إظهار القائمة الجانبية' : 'Show Sidebar'}
                     aria-label={ar ? 'إظهار القائمة الجانبية' : 'Show Sidebar'}
-                    onClick={() => setAndPersistSidebarState('expanded')}
+                    onClick={() => setAndPersistSidebarState(memberTab === 'messages' ? 'compact' : 'expanded')}
                   >
                     <PanelExpandIcon size={18} />
                   </button>
@@ -968,102 +1323,128 @@ export default function YamnaHomePage() {
               </>
             )}
 
-            <button
-              type="button"
+            <a
+              href="/"
               className="brand-group"
-              style={{ border: 0, background: 'transparent', padding: 0, cursor: 'pointer', textAlign: 'start' }}
-              onClick={() => user && selectMemberTab('feed')}
+              style={{ border: 0, background: 'transparent', padding: 0, cursor: 'pointer', textAlign: 'start', textDecoration: 'none' }}
+              onClick={(e) => {
+                if (!user) return;
+                if (!isPlainLeftClick(e)) return;
+                e.preventDefault();
+                selectMemberTab('feed');
+              }}
             >
               <YamnaWordmark ar={ar} showSubtitle />
-            </button>
+            </a>
 
             {user && (
               <form className="fb-search-box hm-search-pill" onSubmit={onSubmitTopSearch}>
+                <span className="hm-search-icon-start" aria-hidden="true">
+                  <SearchIcon size={16} />
+                </span>
                 <input
                   className="fb-search-input hm-search-input"
                   type="search"
-                  placeholder={ar ? 'ابحث في يمنا' : 'Search YAMNA'}
+                  dir={topSearchInput ? 'auto' : undefined}
+                  placeholder={ar ? 'بحث في يمنا' : 'Search YAMNA'}
                   value={topSearchInput}
                   onChange={(e) => setTopSearchInput(e.target.value)}
                 />
-                <span className="hm-search-icon-end">
-                  <SearchIcon size={16} />
-                </span>
               </form>
             )}
           </div>
 
-          {/* CENTER ZONE (Desktop/Tablet): Exact home.jpg 6 Vertical Icon+Label Tabs */}
+          {/* CENTER ZONE (Desktop/Tablet): Facebook Comet 5 Wide Icon Navigation Tabs */}
           {user ? (
-            <nav className="topbar-nav hm-top-tabs" aria-label="Primary Navigation">
-              <button
-                type="button"
+            <nav className="topbar-nav hm-top-tabs" aria-label={ar ? 'التنقل الرئيسي' : 'Primary Navigation'}>
+              <a
+                href={tabToHref('feed')}
                 className={`hm-top-tab ${memberTab === 'feed' ? 'active' : ''}`}
-                onClick={() => selectMemberTab('feed')}
+                aria-current={memberTab === 'feed' ? 'page' : undefined}
+                aria-label={ar ? 'الرئيسية' : 'Home'}
+                title={ar ? 'الرئيسية' : 'Home'}
+                onClick={(e) => {
+                  if (!isPlainLeftClick(e)) return;
+                  e.preventDefault();
+                  selectMemberTab('feed');
+                }}
               >
-                {memberTab === 'feed' ? <HomeFilledIcon size={21} /> : <HomeIcon size={21} />}
-                <span>{ar ? 'الرئيسية' : 'Home'}</span>
-              </button>
+                {memberTab === 'feed' ? <HomeFilledIcon size={24} /> : <HomeIcon size={24} />}
+                <span className="hm-top-tab-label">{ar ? 'الرئيسية' : 'Home'}</span>
+              </a>
 
-              <button
-                type="button"
+              <a
+                href={tabToHref('social')}
                 className={`hm-top-tab ${memberTab === 'social' ? 'active' : ''}`}
-                onClick={() => selectMemberTab('social')}
+                aria-current={memberTab === 'social' ? 'page' : undefined}
+                aria-label={ar ? 'الأصدقاء' : 'Friends'}
+                title={ar ? 'الأصدقاء' : 'Friends'}
+                onClick={(e) => {
+                  if (!isPlainLeftClick(e)) return;
+                  e.preventDefault();
+                  selectMemberTab('social');
+                }}
               >
                 <span className="hm-tab-icon-wrap">
-                  <UsersIcon size={21} />
+                  <UsersIcon size={24} />
                   {incomingFriendCount > 0 && <span className="hm-tab-badge">{incomingFriendCount}</span>}
                 </span>
-                <span>{ar ? 'الأصدقاء' : 'Friends'}</span>
-              </button>
+                <span className="hm-top-tab-label">{ar ? 'الأصدقاء' : 'Friends'}</span>
+              </a>
 
-              <button
-                type="button"
-                className={`hm-top-tab ${memberTab === 'groups' ? 'active' : ''}`}
-                onClick={() => selectMemberTab('groups')}
-              >
-                <GroupsIcon size={21} />
-                <span>{ar ? 'المجموعات' : 'Groups'}</span>
-              </button>
-
-              <button
-                type="button"
+              <a
+                href={tabToHref('reels')}
                 className={`hm-top-tab ${memberTab === 'reels' ? 'active' : ''}`}
-                onClick={() => openReelById(null)}
+                aria-current={memberTab === 'reels' ? 'page' : undefined}
+                aria-label={ar ? 'الريلز والفيديو' : 'Reels & Video'}
+                title={ar ? 'الريلز' : 'Reels'}
+                onClick={(e) => {
+                  if (!isPlainLeftClick(e)) return;
+                  e.preventDefault();
+                  openReelById(null);
+                }}
               >
-                <ReelsIcon size={21} filled={memberTab === 'reels'} />
-                <span>{ar ? 'الريلز' : 'Reels'}</span>
-              </button>
+                <ReelsIcon size={24} filled={memberTab === 'reels'} />
+                <span className="hm-top-tab-label">{ar ? 'الريلز' : 'Reels'}</span>
+              </a>
 
-              <button
-                type="button"
-                className={`hm-top-tab ${openPopover === 'notifications' ? 'active' : ''}`}
-                onClick={toggleNotificationsPopover}
+              <a
+                href={tabToHref('groups')}
+                className={`hm-top-tab ${memberTab === 'groups' ? 'active' : ''}`}
+                aria-current={memberTab === 'groups' ? 'page' : undefined}
+                aria-label={ar ? 'المجموعات' : 'Groups'}
+                title={ar ? 'المجموعات' : 'Groups'}
+                onClick={(e) => {
+                  if (!isPlainLeftClick(e)) return;
+                  e.preventDefault();
+                  selectMemberTab('groups');
+                }}
               >
-                <span className="hm-tab-icon-wrap">
-                  <BellIcon size={21} />
-                  {unreadCount > 0 && <span className="hm-tab-badge">{unreadCount > 99 ? '99+' : unreadCount}</span>}
-                </span>
-                <span>{ar ? 'الإشعارات' : 'Notifications'}</span>
-              </button>
+                <GroupsIcon size={24} />
+                <span className="hm-top-tab-label">{ar ? 'المجموعات' : 'Groups'}</span>
+              </a>
 
-              <button
-                type="button"
-                className={`hm-top-tab ${memberTab === 'messages' ? 'active' : ''}`}
-                onClick={() => selectMemberTab('messages')}
+              <a
+                href={tabToHref('explore')}
+                className={`hm-top-tab ${memberTab === 'explore' ? 'active' : ''}`}
+                aria-current={memberTab === 'explore' ? 'page' : undefined}
+                aria-label={ar ? 'استكشاف' : 'Explore'}
+                title={ar ? 'استكشاف' : 'Explore'}
+                onClick={(e) => {
+                  if (!isPlainLeftClick(e)) return;
+                  e.preventDefault();
+                  selectMemberTab('explore');
+                }}
               >
-                <span className="hm-tab-icon-wrap">
-                  <MessageCircleIcon size={21} />
-                  {unreadMessagesCount > 0 && <span className="hm-tab-badge">{unreadMessagesCount}</span>}
-                </span>
-                <span>{ar ? 'الرسائل' : 'Messages'}</span>
-              </button>
+                <CompassIcon size={24} />
+                <span className="hm-top-tab-label">{ar ? 'استكشاف' : 'Explore'}</span>
+              </a>
             </nav>
           ) : (
             <div />
           )}
 
-          {/* END ZONE (Left in RTL): Mobile Quick Icons + User Profile Trigger */}
+          {/* END ZONE (Left in RTL): Facebook Comet 4 Circular Utility Controls (9-Dot Menu, Messenger, Notifications, Avatar) */}
           <div className="topbar-actions">
             {!user ? (
               <>
@@ -1091,179 +1472,231 @@ export default function YamnaHomePage() {
                   <SearchIcon size={18} />
                 </button>
 
-                {/* Mobile-Only Quick Circle Buttons (Phones < 768px) */}
-                <button
-                  type="button"
-                  className={`fb-circle-btn fb-mobile-search-btn ${memberTab === 'messages' ? 'active' : ''}`}
-                  aria-label={ar ? 'الرسائل' : 'Messages'}
-                  onClick={() => selectMemberTab('messages')}
-                >
-                  <MessageCircleIcon size={18} />
-                  {unreadMessagesCount > 0 && <span className="fb-badge-count">{unreadMessagesCount}</span>}
-                </button>
+                {/* 1. Facebook Comet 9-Dot App & Create Menu Popover */}
+                <div className="fb-popover-anchor ym-desktop-only-anchor">
+                  <button
+                    type="button"
+                    className={`fb-circle-btn ${openPopover === 'menu' ? 'active' : ''}`}
+                    data-fb-menu-btn="true"
+                    aria-label={ar ? 'القائمة' : 'Menu'}
+                    aria-expanded={openPopover === 'menu'}
+                    title={ar ? 'القائمة' : 'Menu'}
+                    onClick={() => {
+                      setMobileSearchOpen(false);
+                      setOpenPopover((p) => (p === 'menu' ? null : 'menu'));
+                    }}
+                  >
+                    <AppMenuGridIcon size={19} />
+                  </button>
 
-                <button
-                  type="button"
-                  className={`fb-circle-btn fb-mobile-search-btn ${openPopover === 'notifications' ? 'active' : ''}`}
-                  aria-label={t.navNotifications}
-                  onClick={toggleNotificationsPopover}
-                >
-                  <BellIcon size={18} />
-                  {unreadCount > 0 && <span className="fb-badge-count">{unreadCount > 9 ? '9+' : unreadCount}</span>}
-                </button>
-
-                {/* Notifications Popover Anchor (Serves Both Desktop Tab & Mobile Bell!) */}
-                <div className="fb-popover-anchor">
-                  {openPopover === 'notifications' && (
-                    <div className="fb-popover" role="region" aria-label={t.navNotifications}>
-                      <div className="row-inline" style={{ justifyContent: 'space-between', marginBottom: '0.6rem' }}>
-                        <strong style={{ fontSize: '1.05rem' }}>{t.navNotifications}</strong>
-                        {unreadCount > 0 && notifPopoverTab === 'inbox' && (
-                          <button
-                            type="button"
-                            className="fb-link-btn"
-                            style={{ fontSize: '0.78rem' }}
-                            disabled={busy}
-                            onClick={onMarkAllNotificationsRead}
-                          >
-                            {ar ? 'تحديد الكل كمقروء' : 'Mark all read'}
-                          </button>
-                        )}
-                      </div>
-
-                      <div className="tabs" style={{ marginBottom: '0.7rem' }}>
-                        <button
-                          type="button"
-                          className={`tab-btn ${notifPopoverTab === 'inbox' ? 'active' : ''}`}
-                          onClick={() => setNotifPopoverTab('inbox')}
-                        >
-                          {ar ? `الوارد (${unreadCount})` : `Inbox (${unreadCount})`}
-                        </button>
-                        <button
-                          type="button"
-                          className={`tab-btn ${notifPopoverTab === 'prefs' ? 'active' : ''}`}
-                          onClick={() => setNotifPopoverTab('prefs')}
-                        >
-                          {ar ? 'التفضيلات' : 'Preferences'}
-                        </button>
-                      </div>
-
-                      {notifPopoverTab === 'inbox' ? (
-                        notifications.length === 0 ? (
-                          <p style={{ margin: '0.5rem 0', fontSize: '0.86rem', color: 'var(--yamna-text-secondary)', textAlign: 'center' }}>
-                            {ar ? 'لا توجد إشعارات حتى الآن.' : 'No notifications yet.'}
-                          </p>
-                        ) : (
-                          <div className="stack" style={{ gap: '0.35rem' }}>
-                            {notifications.map((n) => (
-                              <button
-                                key={n.id}
-                                type="button"
-                                className={`fb-notif-item ${!n.readAt ? 'unread' : ''}`}
-                                onClick={() => !n.readAt && void onMarkNotificationRead(n.id)}
-                              >
-                                <Avatar name={n.actor?.fullName ?? 'يمنا'} size="sm" />
-                                <div style={{ flex: 1, minWidth: 0 }}>
-                                  <div style={{ fontSize: '0.85rem', fontWeight: n.readAt ? 500 : 700, color: 'var(--yamna-text-primary)' }}>
-                                    {formatNotificationText(n, ar)}
-                                  </div>
-                                  <div className="row-inline" style={{ marginTop: '0.2rem', fontSize: '0.72rem', color: 'var(--yamna-text-secondary)' }}>
-                                    <span>{formatRelativeTime(n.createdAt, lang)}</span>
-                                    {n.isMandatory && (
-                                      <span className="badge badge-role" style={{ fontSize: '0.68rem' }}>
-                                        {ar ? 'إلزامي' : 'Mandatory'}
-                                      </span>
-                                    )}
-                                  </div>
-                                </div>
-                                {!n.readAt && <span className="ds-unread-dot" aria-hidden="true" />}
-                              </button>
-                            ))}
-                          </div>
-                        )
-                      ) : notifPrefs ? (
-                        <div className="stack" style={{ gap: '0.45rem' }}>
-                          {(
-                            [
-                              { key: 'pushEnabled', arLabel: 'إشعارات الدفع الفوري', enLabel: 'Push Notifications' },
-                              { key: 'emailEnabled', arLabel: 'إشعارات البريد الإلكتروني', enLabel: 'Email Notifications' },
-                              { key: 'friendRequestsPush', arLabel: 'طلبات الصداقة', enLabel: 'Friend Requests' },
-                              { key: 'commentsPush', arLabel: 'التعليقات والردود', enLabel: 'Comments & Replies' },
-                              { key: 'reactionsPush', arLabel: 'التفاعلات', enLabel: 'Reactions' },
-                              { key: 'groupsPush', arLabel: 'تحديثات المجموعات', enLabel: 'Group Updates' },
-                            ] as const
-                          ).map((item) => (
-                            <label
-                              key={item.key}
-                              className="row-inline"
-                              style={{ justifyContent: 'space-between', padding: '0.35rem 0.2rem', cursor: 'pointer', fontSize: '0.86rem' }}
-                            >
-                              <span>{ar ? item.arLabel : item.enLabel}</span>
-                              <input
-                                type="checkbox"
-                                style={{ accentColor: 'var(--yamna-primary)' }}
-                                checked={notifPrefs[item.key]}
-                                disabled={busy}
-                                onChange={(e) => void onToggleNotifPref(item.key, e.target.checked)}
-                              />
-                            </label>
-                          ))}
-                        </div>
-                      ) : null}
-                    </div>
+                  {openPopover === 'menu' && (
+                    <TopbarMenuPopover
+                      lang={lang}
+                      onClose={() => setOpenPopover(null)}
+                      onNavigateTab={selectMemberTab}
+                      onOpenCreatePost={openCreatePost}
+                      onOpenCreateStory={openCreateStory}
+                      onOpenReels={() => openReelById(null)}
+                    />
                   )}
                 </div>
 
-                {/* Exact home.jpg User Profile Trigger (Avatar + Full Name + Chevron) */}
+                {/* 2. Messenger Circular Utility */}
+                <a
+                  href={tabToHref('messages')}
+                  className={`fb-circle-btn ${memberTab === 'messages' ? 'active' : ''}`}
+                  aria-label={ar ? 'الرسائل' : 'Messages'}
+                  aria-current={memberTab === 'messages' ? 'page' : undefined}
+                  title={ar ? 'الرسائل' : 'Messages'}
+                  onClick={(e) => {
+                    if (!isPlainLeftClick(e)) return;
+                    e.preventDefault();
+                    selectMemberTab('messages');
+                  }}
+                >
+                  <MessageCircleIcon size={19} />
+                  {unreadMessagesCount > 0 && <span className="fb-badge-count">{unreadMessagesCount}</span>}
+                </a>
+
+                {/* 3. Notifications Bell + Popover */}
+                <button
+                  type="button"
+                  className={`fb-circle-btn ${openPopover === 'notifications' ? 'active' : ''}`}
+                  aria-label={t.navNotifications}
+                  aria-expanded={openPopover === 'notifications'}
+                  title={t.navNotifications}
+                  onClick={toggleNotificationsPopover}
+                >
+                  <BellIcon size={19} />
+                  {unreadCount > 0 && <span className="fb-badge-count">{unreadCount > 9 ? '9+' : unreadCount}</span>}
+                </button>
+
+                {/* Notifications Popover Anchor (Serves Both Desktop Bell & Mobile Sheet!) */}
+                <div className="fb-popover-anchor">
+                  {openPopover === 'notifications' && accessToken && (
+                    <NotificationsPopover
+                      lang={lang}
+                      token={accessToken}
+                      notifications={notifications}
+                      unreadCount={unreadCount}
+                      prefs={notifPrefs}
+                      busy={busy}
+                      onClose={() => setOpenPopover(null)}
+                      onOpenFullPage={() => selectMemberTab('notifications')}
+                      onOpenNotification={onClickNotification}
+                      onMarkRead={onMarkNotificationRead}
+                      onMarkUnread={onMarkNotificationUnread}
+                      onMarkAllRead={onMarkAllNotificationsRead}
+                      onDeleteNotification={onDeleteNotification}
+                      onRespondFriendRequest={onRespondFriendRequestFromNotif}
+                      onTogglePref={onToggleNotifPref}
+                      onInspectProfile={openProfile}
+                    />
+                  )}
+                </div>
+
+                {/* 4. Facebook Comet Clean Circular Avatar Trigger + Mini Corner Chevron Badge */}
                 <div className="fb-popover-anchor">
                   <button
                     type="button"
-                    className="hm-user-trigger"
+                    className={`fb-avatar-menu-trigger ${openPopover === 'account' ? 'active' : ''}`}
                     onClick={() => {
                       setMobileSearchOpen(false);
                       setOpenPopover(openPopover === 'account' ? null : 'account');
                     }}
-                    aria-label="Account Menu"
+                    aria-label={ar ? 'الحساب' : 'Account'}
+                    title={user.fullName}
                   >
-                    <Avatar name={user.fullName} mediaId={user.avatarMediaId} token={accessToken} size="sm" goldRing={user.roles.length > 0} />
-                    <span className="hm-user-fullname">{user.fullName}</span>
-                    <ChevronDownIcon size={15} className="hm-user-chevron" />
+                    <Avatar
+                      name={user.fullName}
+                      mediaId={user.avatarMediaId}
+                      token={accessToken}
+                      size="md"
+                      goldRing={user.roles.length > 0}
+                    />
+                    <span className="fb-avatar-chevron-badge" aria-hidden="true">
+                      <ChevronDownIcon size={11} />
+                    </span>
                   </button>
 
                   {openPopover === 'account' && (
                     <div className="fb-popover">
-                      <button
-                        type="button"
+                      <a
+                        href={profileHref(user.username)}
                         className="rail-link"
                         style={{ marginBottom: '0.35rem' }}
-                        onClick={() => openProfile(user.username)}
+                        onClick={(e) => {
+                          if (!isPlainLeftClick(e)) return;
+                          e.preventDefault();
+                          openProfile(user.username);
+                        }}
                       >
-                        <Avatar name={user.fullName} mediaId={user.avatarMediaId} token={accessToken} size="md" goldRing={user.roles.length > 0} />
+                        <Avatar
+                          name={user.fullName}
+                          mediaId={user.avatarMediaId}
+                          token={accessToken}
+                          size="md"
+                          goldRing={user.roles.length > 0}
+                          online={selfOnlineVisible}
+                        />
                         <div style={{ minWidth: 0 }}>
-                          <div className="post-author-name">{user.fullName}</div>
+                          <div className="post-author-name" dir="auto">{user.fullName}</div>
                           <div className="mono" style={{ color: 'var(--yamna-text-secondary)', fontSize: '0.76rem' }}>
                             @{user.username}
                           </div>
+                          <div className="ym-account-presence-line">
+                            <span
+                              className={`ym-presence-dot ${!isBrowserOnline
+                                ? 'offline'
+                                : selfOnlineVisible
+                                  ? 'online'
+                                  : isSelfOnline
+                                    ? 'hidden-status'
+                                    : 'connecting'
+                                }`}
+                            />
+                            <span>
+                              {!isBrowserOnline
+                                ? ar
+                                  ? 'غير متصل بالإنترنت'
+                                  : 'Offline'
+                                : realtimeStatus !== 'connected'
+                                  ? ar
+                                    ? 'جارٍ الاتصال...'
+                                    : 'Connecting...'
+                                  : showOnlinePresence
+                                    ? ar
+                                      ? 'متصل الآن'
+                                      : 'Online now'
+                                    : ar
+                                      ? 'الظهور مخفي'
+                                      : 'Status hidden'}
+                            </span>
+                          </div>
                         </div>
+                      </a>
+
+                      <button
+                        type="button"
+                        className="hm-darkmode-row"
+                        style={{ marginBottom: '0.35rem' }}
+                        role="switch"
+                        aria-checked={showOnlinePresence}
+                        disabled={toggleOnlinePresenceMutation.isPending}
+                        onClick={() => toggleOnlinePresenceMutation.mutate(!showOnlinePresence)}
+                      >
+                        <span className="row-inline" style={{ gap: '0.45rem' }}>
+                          <span className={`ym-presence-dot ${selfOnlineVisible ? 'online' : 'hidden-status'}`} />
+                          <span>{ar ? 'حالة متصل الآن' : 'Active Status'}</span>
+                        </span>
+                        <span className={`hm-switch ${showOnlinePresence ? 'on' : ''}`}>
+                          <span className="hm-switch-knob" />
+                        </span>
                       </button>
 
                       <hr className="divider" style={{ marginBlock: '0.45rem' }} />
 
-                      <button type="button" className="rail-link" onClick={() => selectMemberTab('saved')}>
+                      <a
+                        href={tabToHref('saved')}
+                        className="rail-link"
+                        onClick={(e) => {
+                          if (!isPlainLeftClick(e)) return;
+                          e.preventDefault();
+                          selectMemberTab('saved');
+                        }}
+                      >
                         <BookmarkIcon size={17} />
                         <span>{ar ? 'المحفوظات' : 'Saved Items'}</span>
-                      </button>
+                      </a>
 
-                      <button type="button" className="rail-link" onClick={() => selectMemberTab('security')}>
+                      <SupportInboxMenuItem ar={ar} onAfterClick={() => setOpenPopover(null)} />
+
+                      <a
+                        href={tabToHref('security')}
+                        className="rail-link"
+                        onClick={(e) => {
+                          if (!isPlainLeftClick(e)) return;
+                          e.preventDefault();
+                          selectMemberTab('security');
+                        }}
+                      >
                         <ShieldIcon size={17} />
                         <span>{t.navSecurity}</span>
-                      </button>
+                      </a>
 
                       {hasAdminAccess && (
-                        <button type="button" className="rail-link" onClick={() => selectMemberTab('admin')}>
+                        <a
+                          href={tabToHref('admin')}
+                          className="rail-link"
+                          onClick={(e) => {
+                            if (!isPlainLeftClick(e)) return;
+                            e.preventDefault();
+                            selectMemberTab('admin');
+                          }}
+                        >
                           <AdminIcon size={17} />
                           <span>{t.navAdmin}</span>
-                        </button>
+                        </a>
                       )}
 
                       <button type="button" className="rail-link" onClick={toggleDarkMode}>
@@ -1342,7 +1775,10 @@ export default function YamnaHomePage() {
       {/* =====================================================================
        * MAIN VIEWPORT — UNIFIED GLOBAL RESPONSIVE APP SHELL
        * ===================================================================== */}
-      <main className={`main-wrap ${user && memberTab === 'reels' ? 'is-reels-mode' : ''}`}>
+      <main
+        className={`main-wrap ${user && memberTab === 'reels' ? 'is-reels-mode' : ''} ${user && memberTab === 'messages' ? 'is-messages-mode' : ''
+          }`}
+      >
         {devHints && (
           <div className="alert alert-warn">
             <strong>{t.devHintNotice}</strong>
@@ -1364,20 +1800,26 @@ export default function YamnaHomePage() {
             onDevHints={setDevHints}
           />
         ) : (
-          <div className={`ym-app-shell sidebar-${sidebarState}`}>
+          <div className={`ym-app-shell sidebar-${effectiveSidebarState}`}>
             <AppSidebar
               lang={lang}
+              token={accessToken ?? ''}
               activeTab={memberTab}
-              sidebarState={sidebarState}
+              sidebarState={effectiveSidebarState}
               mobileOpen={mobileMenuOpen}
               darkMode={darkMode}
               hasAdminAccess={hasAdminAccess}
               unreadMessagesCount={unreadMessagesCount}
               unreadNotificationsCount={unreadCount}
+              selfOnline={selfOnlineVisible}
               currentUser={user}
               onSetSidebarState={setAndPersistSidebarState}
               onCloseMobile={() => setMobileMenuOpen(false)}
               onNavigateTab={selectMemberTab}
+              onSelectGroupId={(gid) => {
+                handleSelectGroupId(gid);
+                selectMemberTab('groups');
+              }}
               onInspectOwnProfile={() => openProfile(user.username)}
               onOpenNotifications={toggleNotificationsPopover}
               onOpenCreateStory={openCreateStory}
@@ -1393,11 +1835,13 @@ export default function YamnaHomePage() {
                   token={accessToken}
                   feedMode={memberTab === 'media' ? 'media' : 'all'}
                   storyCreatorSignal={storyCreatorSignal}
+                  postCreatorSignal={postCreatorSignal}
                   currentUser={user}
                   onNavigateTab={selectMemberTab}
                   onSearchTopic={searchTopic}
-                  onOpenChatWith={openChatWith}
+                  onOpenChatWith={openQuickChat}
                   onInspectProfile={openProfile}
+                  onOpenReel={openReelById}
                   onFeedback={setFeedback}
                 />
               )}
@@ -1414,20 +1858,31 @@ export default function YamnaHomePage() {
               )}
 
               {memberTab === 'social' && accessToken && (
-                <SocialPrivacyPanel
+                <ProfileWorkspace
                   lang={lang}
                   token={accessToken}
                   initialUsername={inspectedUsername}
+                  defaultTab={profileDefaultTab}
                   currentUser={user}
                   onUserUpdated={() => loadMemberData(accessToken)}
-                  onOpenChatWith={openChatWith}
+                  onNavigateProfile={openProfile}
+                  onOpenCreateStory={openCreateStory}
+                  onOpenChatWith={openQuickChat}
                   onOpenReel={openReelById}
                   onFeedback={setFeedback}
                 />
               )}
 
               {memberTab === 'groups' && accessToken && (
-                <CommunitiesPanel mode="groups" lang={lang} token={accessToken} currentUserId={user.id} onFeedback={setFeedback} />
+                <GroupsWorkspace
+                  lang={lang}
+                  token={accessToken}
+                  currentUser={user}
+                  initialGroupId={activeGroupId}
+                  onSelectGroupId={handleSelectGroupId}
+                  onInspectProfile={openProfile}
+                  onFeedback={setFeedback}
+                />
               )}
 
               {memberTab === 'pages' && accessToken && (
@@ -1449,7 +1904,30 @@ export default function YamnaHomePage() {
                   token={accessToken}
                   currentUserId={user.id}
                   initialPeer={activeChatPeer}
+                  initialPeerId={initialChatPeerId}
+                  initialFolder={initialMessagesFolder}
+                  onActivePeerChange={handleActiveChatPeerChange}
+                  onMobileChatOpenChange={setMobileChatOpen}
+                  onInspectProfile={openProfile}
                   onFeedback={setFeedback}
+                />
+              )}
+
+              {memberTab === 'notifications' && accessToken && (
+                <NotificationsWorkspace
+                  lang={lang}
+                  token={accessToken}
+                  unreadCount={unreadCount}
+                  prefs={notifPrefs}
+                  busy={busy}
+                  onOpenNotification={onClickNotification}
+                  onMarkRead={onMarkNotificationRead}
+                  onMarkUnread={onMarkNotificationUnread}
+                  onMarkAllRead={onMarkAllNotificationsRead}
+                  onDeleteNotification={onDeleteNotification}
+                  onRespondFriendRequest={onRespondFriendRequestFromNotif}
+                  onTogglePref={onToggleNotifPref}
+                  onInspectProfile={openProfile}
                 />
               )}
 
@@ -1703,13 +2181,22 @@ export default function YamnaHomePage() {
                 <div className="stack">
                   <PageHeader
                     icon={<AdminIcon size={20} />}
-                    title={ar ? 'لوحة الإدارة والتدقيق الأمني' : 'Administration & Audit Console'}
+                    title={ar ? 'لوحة الإدارة والإشراف والتدقيق الأمني' : 'Administration, Moderation & Audit Console'}
                     subtitle={
                       ar
-                        ? 'إدارة الحسابات والأدوار (RBAC) ومراجعة سجل التدقيق الحقيقي للمنصة.'
-                        : 'Manage user accounts, RBAC roles, and immutable platform audit logs.'
+                        ? 'مراجعة بلاغات المحتوى المسيء وإدارة الحسابات والأدوار (RBAC) وسجل التدقيق الحقيقي للمنصة.'
+                        : 'Review abusive content reports, manage user accounts & RBAC roles, and inspect audit logs.'
                     }
                   />
+                  {user.permissions.includes('moderation:reports:read') && accessToken && (
+                    <AdminModerationQueue
+                      lang={lang}
+                      token={accessToken}
+                      canAct={user.permissions.includes('moderation:actions:create')}
+                      onInspectProfile={openProfile}
+                      onFeedback={setFeedback}
+                    />
+                  )}
                   {user.permissions.includes('users:manage') && (
                     <section className="card card-admin-header">
                       <h2>
@@ -1909,55 +2396,112 @@ export default function YamnaHomePage() {
         )}
       </main>
 
+      {/* Top-Level Semantic Contentinfo Landmark on Auth Landing (Outside <main>) */}
+      {!user && (
+        <footer className="fb-auth-footer" aria-label={ar ? 'روابط ومعلومات يمنا' : 'YAMNA footer'}>
+          <div className="fb-auth-footer-links">
+            <span>{ar ? 'العربية (اليمن)' : 'English (US)'}</span>
+            <span aria-hidden="true">·</span>
+            <span>{ar ? 'الخصوصية حسب التصميم' : 'Privacy by Design'}</span>
+            <span aria-hidden="true">·</span>
+            <span>{ar ? 'حذف تلقائي لبيانات EXIF' : 'Auto EXIF Stripping'}</span>
+            <span aria-hidden="true">·</span>
+            <span>{ar ? 'ميثاق المجتمع والحوكمة' : 'Community Rules & Appeals'}</span>
+          </div>
+          <div className="fb-auth-footer-copy">
+            {ar ? 'يمنا © 2026 — منصة التواصل والمجتمع اليمني المستقلة' : 'YAMNA © 2026 — Independent Yemeni Social Platform'}
+          </div>
+        </footer>
+      )}
+
+      {/* Floating Desktop Mini Chat Dock (Like Facebook Chat Heads — chat without leaving the Feed!) */}
+      {user && accessToken && miniChatPeer && memberTab !== 'messages' && (
+        <MiniChatDock
+          peer={miniChatPeer}
+          minimized={miniChatMinimized}
+          lang={lang}
+          token={accessToken}
+          currentUserId={user.id}
+          onToggleMinimize={() => setMiniChatMinimized((v) => !v)}
+          onClose={() => {
+            setMiniChatPeer(null);
+            setMiniChatMinimized(false);
+          }}
+          onExpandFullChat={(peer) => openChatWith(peer)}
+          onInspectProfile={openProfile}
+          onFeedback={setFeedback}
+        />
+      )}
+
       {/* =====================================================================
        * MOBILE-FIRST BOTTOM NAVIGATION BAR (Phones < 768px)
        * Exact RTL Order (Right -> Left): الرئيسية | الأصدقاء | [الريلز CENTER] | المجموعات | القائمة
        * ===================================================================== */}
-      {user && (
+      {user && !(memberTab === 'messages' && mobileChatOpen) && (
         <nav className="mobile-bottom-nav" aria-label="Mobile Navigation">
-          <button
-            type="button"
+          <a
+            href={tabToHref('feed')}
             className={`mobile-nav-btn ${memberTab === 'feed' ? 'active' : ''}`}
-            onClick={() => selectMemberTab('feed')}
+            aria-current={memberTab === 'feed' ? 'page' : undefined}
+            onClick={(e) => {
+              if (!isPlainLeftClick(e)) return;
+              e.preventDefault();
+              selectMemberTab('feed');
+            }}
           >
             {memberTab === 'feed' ? <HomeFilledIcon size={20} /> : <HomeIcon size={20} />}
             <span>{ar ? 'الرئيسية' : 'Home'}</span>
-          </button>
+          </a>
 
-          <button
-            type="button"
+          <a
+            href={tabToHref('social')}
             className={`mobile-nav-btn ${memberTab === 'social' ? 'active' : ''}`}
-            onClick={() => selectMemberTab('social')}
+            aria-current={memberTab === 'social' ? 'page' : undefined}
+            onClick={(e) => {
+              if (!isPlainLeftClick(e)) return;
+              e.preventDefault();
+              selectMemberTab('social');
+            }}
           >
             <UsersIcon size={20} />
             {incomingFriendCount > 0 && (
               <span className="mobile-nav-dot">{incomingFriendCount > 9 ? '9+' : incomingFriendCount}</span>
             )}
             <span>{ar ? 'الأصدقاء' : 'Friends'}</span>
-          </button>
+          </a>
 
           {/* EXACT MATHEMATICAL CENTER (Column 3 of 5): YAMNA Burgundy Reels Hub */}
-          <button
-            type="button"
+          <a
+            href={tabToHref('reels')}
             className={`mobile-nav-btn mobile-nav-reels-center ${memberTab === 'reels' ? 'active' : ''}`}
             data-mobile-reels-nav="true"
             aria-label={ar ? 'الريلز' : 'Reels'}
-            onClick={() => openReelById(null)}
+            aria-current={memberTab === 'reels' ? 'page' : undefined}
+            onClick={(e) => {
+              if (!isPlainLeftClick(e)) return;
+              e.preventDefault();
+              openReelById(null);
+            }}
           >
             <span className="rl-center-emblem">
               <ReelsIcon size={20} filled={false} />
             </span>
             <span>{ar ? 'الريلز' : 'Reels'}</span>
-          </button>
+          </a>
 
-          <button
-            type="button"
+          <a
+            href={tabToHref('groups')}
             className={`mobile-nav-btn ${memberTab === 'groups' ? 'active' : ''}`}
-            onClick={() => selectMemberTab('groups')}
+            aria-current={memberTab === 'groups' ? 'page' : undefined}
+            onClick={(e) => {
+              if (!isPlainLeftClick(e)) return;
+              e.preventDefault();
+              selectMemberTab('groups');
+            }}
           >
             <GroupsIcon size={20} />
             <span>{ar ? 'المجموعات' : 'Groups'}</span>
-          </button>
+          </a>
 
           <button
             type="button"
@@ -1970,5 +2514,6 @@ export default function YamnaHomePage() {
         </nav>
       )}
     </div>
+    </ReportProvider>
   );
 }

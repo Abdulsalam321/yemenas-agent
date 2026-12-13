@@ -355,9 +355,16 @@ describe('Phase P4 — Reliability, Recovery (sinceId), PgListenNotifyAdapter & 
   // ===========================================================================
   // TEST 2: Direct Messages sinceId Forward Catch-Up & Block Protection
   // ===========================================================================
-  it('2. Messages sinceId: returns only newer messages, marks unread as read, and enforces bilateral block 404', async () => {
+  it('2. Messages sinceId: returns only newer messages without mutating read state (PD-05), supports explicit POST /read, and enforces bilateral block 404', async () => {
     const alice = await registerAndLogin('p4_dm1');
     const bob = await registerAndLogin('p4_dm2');
+
+    // PD-05: Set Bob's messaging privacy to 'everyone' so conversation is accepted immediately
+    await request(app.getHttpServer())
+      .patch('/api/v1/privacy')
+      .set('Authorization', `Bearer ${bob.token}`)
+      .send({ whoCanMessage: 'everyone' })
+      .expect(200);
 
     const m1 = await request(app.getHttpServer())
       .post(`/api/v1/messages/${bob.id}`)
@@ -366,12 +373,19 @@ describe('Phase P4 — Reliability, Recovery (sinceId), PgListenNotifyAdapter & 
       .expect(201);
     const m1Id = String(m1.body.data.id);
 
-    // Bob reads baseline thread
+    // Bob reads baseline thread (read-only) and explicitly marks m1 as read
     const baseThread = await request(app.getHttpServer())
       .get(`/api/v1/messages/${alice.id}`)
       .set('Authorization', `Bearer ${bob.token}`)
       .expect(200);
     expect(baseThread.body.data.length).toBe(1);
+    expect(baseThread.body.data[0].readAt).toBeNull();
+
+    await request(app.getHttpServer())
+      .post(`/api/v1/messages/${alice.id}/read`)
+      .set('Authorization', `Bearer ${bob.token}`)
+      .send({ lastReadMessageId: m1Id })
+      .expect(200);
 
     // While Bob is offline, Alice sends 2 more messages
     const m2 = await request(app.getHttpServer())
@@ -385,13 +399,26 @@ describe('Phase P4 — Reliability, Recovery (sinceId), PgListenNotifyAdapter & 
       .send({ bodyText: 'Message 3 missed' })
       .expect(201);
 
-    // Bob recovers strictly newer messages via sinceId=m1Id
+    // Bob recovers strictly newer messages via sinceId=m1Id — MUST remain unread (read-only GET!)
     const delta = await request(app.getHttpServer())
       .get(`/api/v1/messages/${alice.id}?sinceId=${m1Id}`)
       .set('Authorization', `Bearer ${bob.token}`)
       .expect(200);
     expect(delta.body.data.map((m: any) => m.id)).toEqual([String(m2.body.data.id), String(m3.body.data.id)]);
-    expect(delta.body.data.every((m: any) => m.readAt !== null)).toBe(true);
+    expect(delta.body.data.every((m: any) => m.readAt === null)).toBe(true);
+
+    // Explicit POST /read advances read watermark cleanly
+    await request(app.getHttpServer())
+      .post(`/api/v1/messages/${alice.id}/read`)
+      .set('Authorization', `Bearer ${bob.token}`)
+      .send({ lastReadMessageId: String(m3.body.data.id) })
+      .expect(200);
+
+    const deltaAfterRead = await request(app.getHttpServer())
+      .get(`/api/v1/messages/${alice.id}?sinceId=${m1Id}`)
+      .set('Authorization', `Bearer ${bob.token}`)
+      .expect(200);
+    expect(deltaAfterRead.body.data.every((m: any) => m.readAt !== null)).toBe(true);
 
     // If Alice blocks Bob, sinceId recovery returns indistinguishable 404 (no unauthorized data!)
     await request(app.getHttpServer())
@@ -758,6 +785,13 @@ describe('Phase P4 — Reliability, Recovery (sinceId), PgListenNotifyAdapter & 
   it('7. End-to-end offline gap recovery & multi-tab sync: missed notifications & DMs recovered accurately after reconnect', async () => {
     const userA = await registerAndLogin('p4_rec1');
     const userB = await registerAndLogin('p4_rec2');
+
+    // PD-05: Set User A's messaging privacy to 'everyone' so accepted DM delivers live to both tabs
+    await request(app.getHttpServer())
+      .patch('/api/v1/privacy')
+      .set('Authorization', `Bearer ${userA.token}`)
+      .send({ whoCanMessage: 'everyone' })
+      .expect(200);
 
     // User A opens 2 tabs (tab1, tab2)
     const tab1 = connectSocket(userA.token);

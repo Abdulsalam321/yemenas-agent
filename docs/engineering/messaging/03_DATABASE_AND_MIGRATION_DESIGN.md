@@ -229,7 +229,7 @@ erDiagram
 > **لا يُفرض حظر شامل أعمى على ظهور `Seq Scan` في كامل خطة `EXPLAIN`؛** لأن مخطِّط PostgreSQL القائم على التكلفة يختار بصورة صحيحة ومثلى `Seq Scan` على الجداول المرافقة الصغيرة (مثل `users` ذي الـ 50 صفًا أو `blocks` الصغير/الفارغ في بيئة الاختبار). بديلًا عن الحظر الأعمى، تُطبَّق **معايير قبول مخصّصة لكل استعلام** بعد تنفيذ `ANALYZE` على عيّنة قياس واقعية (**50,000 رسالة**، **200+ محادثة**، **50+ مستخدمًا**، و**5,000 صف منتهي في `messaging_rate_limits`**):
 
 #### 1) معايير قبول المجموعة (أ) — اختبارات صحة قيود التفرد والتزامن (Phase 2A + Phase 2B)
-- **`uq_conversations_direct_pair`:** إدراج متزامن (`Promise.all`) لنفس `direct_pair_key` يثبت قبول صف واحد فقط ورفض/تجاوز الباقي عبر `ON CONFLICT (direct_pair_key) DO NOTHING` (0 أزواج مكررة).
+- **`uq_conversations_direct_pair`:** إدراج متزامن (`Promise.all`) لنفس `direct_pair_key` يثبت قبول صف واحد فقط وتجاوز الباقي عبر هدف التعارض الجزئي المصحّح لـ PostgreSQL 16: `ON CONFLICT (direct_pair_key) WHERE conversation_type = 'direct' DO NOTHING` (مع اختبار سلبي يثبت رفض `ON CONFLICT (direct_pair_key) DO NOTHING` بدون الشرط الجزئي بـ `SQLSTATE 42P10`، و0 أزواج مكررة).
 - **`uq_messages_idempotency`:** إدراج متزامن لنفس `(conversation_id, sender_user_id, client_message_id)` يثبت فرض `SQLSTATE 23505` على مستوى قاعدة البيانات، وإرجاع رسالة واحدة فقط في طبقة الخدمة مع إشعار واحد وحدث واحد واستهلاك حصة Rate Limit واحدة (`R-13`).
 
 #### 2) معايير قبول المجموعة (ب) والمجموعة (ج) — جدول خطط التنفيذ والزمن والصفحات (`EXPLAIN (ANALYZE, BUFFERS)`)
@@ -239,7 +239,7 @@ erDiagram
 | **`getMessages`** (`Initial LIMIT 41`, `beforeId LIMIT 41`, `sinceId LIMIT 101`) | `Index Scan` (أو `Index Scan Backward`) على `messages` باستخدام **`idx_messages_conv_id_desc`** — **صفر `Seq Scan` على `messages`** | `< 15ms` (PGlite)<br>`< 40ms` (PG) | `<= 60` صفحة (`LIMIT 41`)<br>`<= 120` صفحة (`sinceId LIMIT 101`) |
 | **`computeUnreadTotals`** (`accepted` + `unread_count > 0`) | `Index Scan` أو `Index Only Scan` (أو `Bitmap Index Scan` عند كثافة عالية) على `conversation_participants` باستخدام **`idx_conv_part_user_unread`** — **صفر `Seq Scan` على `messages`** | `< 15ms` (PGlite)<br>`< 40ms` (PG) | `<= 40` صفحة على `conversation_participants` |
 | **`resolveByPeer`** (`user_id = $1 AND peer_user_id = $2`) | `Index Scan` أو `Index Only Scan` على `conversation_participants` باستخدام **`idx_conv_part_user_peer`** | `< 5ms` (PGlite)<br>`< 15ms` (PG) | `<= 10` صفحات |
-| **`purgeExpiredMessagingBuckets`** (`window_expires_at < NOW() - 1h LIMIT 1000`) | `Index Scan` على `messaging_rate_limits` باستخدام **`idx_messaging_rate_limits_expires`** — **صفر `Seq Scan` على `messaging_rate_limits`** بعد زرع 5,000 صف منتهي + `ANALYZE` | `< 15ms` (PGlite)<br>`< 40ms` (PG) | `<= 100` صفحة |
+| **`purgeExpiredMessagingBuckets`** (`window_expires_at < NOW() - 1h LIMIT 1000`) | `Index Scan` على `messaging_rate_limits` باستخدام **`idx_messaging_rate_limits_expires`** — **صفر `Seq Scan` على `messaging_rate_limits`** بعد زرع 5,000 صف منتهي + `ANALYZE` | `< 40ms` (PGlite & PG — دفعة تنظيف خلفية لـ 1000 صف شاملةً كلفة `EXPLAIN ANALYZE` في WASM) | `<= 100` صفحة |
 
 ---
 
@@ -263,7 +263,7 @@ erDiagram
      - `last_message_id` = `MAX(id)` في الزوج
      - `last_message_at` = `created_at` لآخر رسالة في الزوج
      - `created_at` = `MIN(created_at)` في الزوج
-     - الإدراج بـ `ON CONFLICT (direct_pair_key) DO NOTHING`.
+     - الإدراج بـ **`ON CONFLICT (direct_pair_key) WHERE conversation_type = 'direct' DO NOTHING`** (مطابقة صريحة لشرط الفهرس الجزئي `uq_conversations_direct_pair` في PostgreSQL 16 وPGlite).
 3. **ترحيل صفوف الرسائل بالحفاظ الحرفي على `id` و`created_at` و`read_at` (`legacy_read_at`):**
    - إدراج كل صف من `direct_messages` في `messages` بنفس `id`, `sender_user_id`, `body_text`, `created_at`، مع **نسخ `dm.read_at` حرفيًا إلى `messages.legacy_read_at`** وربط `conversation_id` عبر `direct_pair_key` (`ON CONFLICT (id) DO NOTHING`).
    - إعادة ضبط sequence لـ `messages.id` إلى `MAX(id)` عبر `setval`.
@@ -301,17 +301,17 @@ erDiagram
   2. **عزل وحماية خصوصية طلبات المراسلة عند النسخ العكسي (منع تسريب الطلبات المعلّقة والمرفوضة إلى صندوق الوارد القديم!):**
      - **يُمنع منعًا باتًا** نسخ جميع صفوف `messages WHERE id > last_legacy_id` عشوائيًا إلى `direct_messages`؛ لأن النسخة القديمة من `SocialHubService` لا تعرف `message_requests` فستُظهر فورًا جميع الطلبات المعلّقة والمرفوضة في الصندوق الوارد الأساسي وتسرّب `read_at` و`dm:typing`!
      - **القاعدة الإلزامية لسكربت الاستعادة العكسي:**
-       - **(أ) نسخ الرسائل المقبولة فقط إلى `direct_messages`:** تُنسَخ إلى `direct_messages` حصريًا الرسائل ذات `id > last_legacy_id` التي ينتمي فيها **كلا المشاركَين إلى `request_status = 'accepted'`**، مع إعادة بناء `read_at` بدقة من `recipient_participant.last_read_message_id` / `last_read_at`.
+       - **(أ) نسخ الرسائل المقبولة فقط إلى `direct_messages`:** تُنسَخ إلى `direct_messages` حصريًا الرسائل ذات `id > last_legacy_id` (أو غير الموجودة في `direct_messages`) التي ينتمي فيها **كلا المشاركَين إلى `request_status = 'accepted'`** ضمن محادثة `'direct'`، مع إعادة بناء `read_at` بدقة من `COALESCE(m.legacy_read_at, CASE WHEN m.id <= recipient_participant.last_read_message_id THEN recipient_participant.last_read_at ELSE NULL END)`، ثم إعادة ضبط تسلسل `direct_messages.id` عبر `setval(pg_get_serial_sequence('direct_messages', 'id'), ...)` لمنع أي تصادم `PK` عند عودة `SocialHubService` للكتابة.
        - **(ب) حجر رسائل الطلبات غير المقبولة أو المرفوضة (`Quarantine`):** تُنقل/تُؤرشف جميع الرسائل ذات `id > last_legacy_id` التي يكون فيها صف المستلم `'pending_request'` أو `'declined'` إلى جدول حجر معزول للقراءة فقط (`messaging_rollback_quarantine_messages`)؛ فلا يضيع أي سجل ولا يتسرب أي طلب معلّق أو مرفوض إلى الصندوق الوارد القديم!
   3. بعد اكتمال النسخ العكسي والحجر، يُحذف جدول عدّادات حدود المعدل العابرة بأمان (`DROP TABLE IF EXISTS messaging_rate_limits;` — بلا أي محتوى مستخدمين وبلا مساس بـ `auth_rate_limits`)، ثم يُزال سجل `008_messaging_normalized_schema.sql` من `schema_migrations` وتُعاد النسخة السابقة من `@yamna/api`.
   4. **اختبار التراجع الإلزامي في المرحلة 2A:** يجب أن يتحقق اختبار `messaging.migration.spec.ts` من أن تشغيل سكربت التراجع ينسخ الرسائل المقبولة بدقة إلى `direct_messages` ويُبقي **0 رسائل معلّقة و0 رسائل مرفوضة** داخل `direct_messages` (مع حفظها سليمة في جدول الحجر).
 
 ---
 
-## 6. سياسة الحسابات المحذوفة ومجهولة الهوية (`anonymizeAccount`) — قرار مطلوب من مالك المنتج
+## 6. سياسة الحسابات المحذوفة ومجهولة الهوية (`anonymizeAccount`) — قرار معتمد (`PD-01 ✓`)
 
 عند تنفيذ [`IdentityService.anonymizeAccount`](file:///c:/xampp/htdocs/the%20end/apps/api/src/modules/identity/identity.service.ts#L1569-L1616)، يتحوّل حساب المستخدم إلى `account_status = 'deleted_anonymized'` ويُغيّر اسمه إلى `deleted_user_{id}` دون حذف صفه من `users`.
-يوجد تعارض حقيقي بين **حق الخصوصية ومحو البيانات** وبين **حق الطرف الآخر في الاحتفاظ بسجل محادثته وحاجة الإشراف للأدلة في البلاغات المفتوحة**؛ لذلك لا تفترض اللجنة سياسة تلقائية، وتعرض 3 خيارات واضحة لقرار مالك المنتج:
+بعد استعراض الخيارات الثلاثة التالية للموازنة بين الخصوصية وحفظ سياق المحادثات وأدلة البلاغات المفتوحة، **تم اعتماد الخيار «أ» رسميًا في `PD-01`**:
 
 | الخيار | الوصف الفني | المزايا | المخاطر / المقايضات |
 | :--- | :--- | :--- | :--- |
@@ -319,4 +319,4 @@ erDiagram
 | **الخيار ب (خصوصية قصوى + حفظ بلاغات)** | استبدال `body_text` لرسائل المستخدم المحذوف بقيمة `NULL` مع وسم `anonymized_at` (ما لم تكن مرتبطة ببلاغ إشرافي مفتوح)، وإغلاق المحادثة. | أعلى درجة امتثال لمحو المحتوى الشخصي (Right to Erasure). | يكسر سياق المحادثة لدى الطرف الآخر ويحذف معلومات قد يحتاجها. |
 | **الخيار ج (الحذف الكامل — غير مدعوم في المسار القياسي / استثنائي فقط)** | حذف صفوف `messages` و`conversation_participants` المرتبطة بالحساب نهائيًا. | أبسط تخزينيًا. | **غير مدعوم صراحةً في المسار القياسي للمنتج (مرفوض)** لأنه يتعارض مباشرةً مع `BR-MOD-07` و`BR-MSG-03` (حفظ الأدلة للبلاغات المفتوحة). لا يُجاز إلا كإجراء **تجاوز امتثال قانوني/تنظيمي استثنائي (Exceptional Compliance Override)** مشروط بوجود **0 بلاغات إشرافية مفتوحة** وتوثيق تدقيقي إلزامي في `audit_logs`. |
 
-> **قرار معلق لمالك المنتج (`PD-01` — متسق عبر الوثائق `03` و`06` و`07`):** اختيار السياسة المعتمدة للمسار القياسي بين الخيارين المدعومين **`أ` (الموصى به هندسيًا — الافتراضي)** أو **`ب` (البديل المدعوم لمحو النص مع استثناء البلاغات المفتوحة)**، مع تثبيت **`الخيار ج` (الحذف الكامل)** كخيار **غير مدعوم في المسار القياسي** (مقتصر حصريًا على تجاوزات الامتثال القانوني الاستثنائية بشرط صفر بلاغات مفتوحة وتدقيق إلزامي). *(افتراضيًا في P0 دون تغيير قسري: لا تُحذف البيانات القديمة، وتستمر الحماية الحالية عبر `VISIBLE_STATUSES_SQL` حتى اعتماد القرار).*
+> **قرار مالك المنتج المعتمد (`PD-01 — APPROVED ✓` — متسق عبر الوثائق `03` و`06` و`07`):** اعتُمِد رسميًا **الخيار `أ` (مجهول الهوية «مستخدم محذوف» في وضع للقراءة فقط)** كسياسة المسار القياسي (مع إبقاء **الخيار `ب`** كبديل مدعوم قابل للترقية لاحقًا، وتثبيت **الخيار `ج` — الحذف الكامل** كخيار **غير مدعوم صراحةً في المسار القياسي** ومقتصر حصريًا على تجاوزات الامتثال القانوني الاستثنائية بشرط صفر بلاغات مفتوحة وتدقيق إلزامي). *(في P0/2A لا تُحذف البيانات القديمة، وتستمر الحماية عبر `VISIBLE_STATUSES_SQL` ويُفعَّل تطبيق السياسة المعتمدة عند تحديث `IdentityService.anonymizeAccount`).*

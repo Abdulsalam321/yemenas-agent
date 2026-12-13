@@ -40,10 +40,22 @@ export const createCommentSchema = z
   })
   .strict();
 
+export const editCommentSchema = z
+  .object({
+    commentText: z.string().trim().min(1).max(2000),
+  })
+  .strict();
+
 export const reactSchema = z
   .object({
     targetType: z.enum(['post', 'comment']),
     targetId: idString,
     reactionType: z.enum(['like', 'love', 'haha', 'wow', 'sad', 'angry']),
+  })
+  .strict();
+
+export const updateUserInterestsSchema = z
+  .object({
+    topics: z.array(z.string().trim().min(1).max(40)).max(10),
   })
   .strict();

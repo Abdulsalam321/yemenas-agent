@@ -28,8 +28,16 @@ export async function createYamnaApp(overrides: Partial<AppConfig> = {}): Promis
     origin: allowedOrigins,
     credentials: true,
     methods: ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization', 'Accept-Language', 'X-Request-Id', 'Idempotency-Key', 'Range'],
-    exposedHeaders: ['Content-Range', 'Accept-Ranges', 'Content-Length'],
+    allowedHeaders: [
+      'Content-Type',
+      'Authorization',
+      'Accept-Language',
+      'X-Request-Id',
+      'Idempotency-Key',
+      'Range',
+      'Content-Range',
+    ],
+    exposedHeaders: ['Content-Range', 'Accept-Ranges', 'Content-Length', 'Content-Disposition'],
   });
 
   app.useWebSocketAdapter(new YamnaSocketIoAdapter(app, allowedOrigins));

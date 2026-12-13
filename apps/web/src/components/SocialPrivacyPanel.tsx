@@ -1,10 +1,13 @@
 'use client';
 
+import { useQueryClient } from '@tanstack/react-query';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { apiRequest, apiUploadMedia, YamnaApiError } from '../lib/api';
 import { formatFullDateTime } from '../lib/format';
 import { Lang } from '../lib/i18n';
 import { useMediaBlobUrl } from '../lib/media-cache';
+import { queryKeys } from '../lib/query-keys';
+import { useRealtime } from './RealtimeProvider';
 import {
   BanIcon,
   BuildingIcon,
@@ -43,6 +46,7 @@ interface UserMini {
   fullName: string;
   avatarMediaId?: string | null;
   accountVisibility: 'public' | 'private';
+  mutualFriendsCount?: number;
 }
 
 interface PrivacySettings {
@@ -139,6 +143,8 @@ export function SocialPrivacyPanel({
   onFeedback,
 }: SocialPanelProps) {
   const ar = lang === 'ar';
+  const queryClient = useQueryClient();
+  const { isUserOnline, isSelfOnline, refreshPresence } = useRealtime();
   const [busy, setBusy] = useState(false);
   const [profileLoading, setProfileLoading] = useState(true);
   const [postsLoading, setPostsLoading] = useState(true);
@@ -422,6 +428,8 @@ export function SocialPrivacyPanel({
         body: privacy,
       });
       setPrivacy(res.data);
+      queryClient.setQueryData(queryKeys.profiles.privacy(), res.data);
+      void refreshPresence();
       onFeedback('success', ar ? 'تم حفظ إعدادات الخصوصية المركزية.' : 'Central privacy settings saved.');
     } catch (err) {
       handleErr(err);
@@ -566,14 +574,32 @@ export function SocialPrivacyPanel({
     }
   };
 
-  const onReactComment = async (postId: string, commentId: string) => {
+  const onEditComment = async (postId: string, commentId: string, commentText: string) => {
+    setBusy(true);
+    try {
+      await apiRequest(`/comments/${commentId}`, {
+        method: 'PATCH',
+        token,
+        lang,
+        body: { commentText },
+      });
+      const cRes = await apiRequest<CommentItemDto[]>(`/posts/${postId}/comments`, { token, lang });
+      setCommentsByPost((prev) => ({ ...prev, [postId]: cRes.data }));
+    } catch (err) {
+      handleErr(err);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const onReactComment = async (postId: string, commentId: string, reactionType: ReactionType = 'like') => {
     setBusy(true);
     try {
       await apiRequest('/reactions', {
         method: 'PUT',
         token,
         lang,
-        body: { targetType: 'comment', targetId: commentId, reactionType: 'like' },
+        body: { targetType: 'comment', targetId: commentId, reactionType },
       });
       const cRes = await apiRequest<CommentItemDto[]>(`/posts/${postId}/comments`, { token, lang });
       setCommentsByPost((prev) => ({ ...prev, [postId]: cRes.data }));
@@ -698,6 +724,7 @@ export function SocialPrivacyPanel({
                   token={token}
                   size="xl"
                   goldRing={profile.isSelf && (currentUser.roles?.length ?? 0) > 0}
+                  online={profile.isSelf ? isSelfOnline && privacy.showOnlinePresence : isUserOnline(profile.id)}
                 />
                 {profile.isSelf && (
                   <button
@@ -715,9 +742,15 @@ export function SocialPrivacyPanel({
               </div>
 
               <div className="ds-profile-titles">
-                <div className="row-inline" style={{ gap: '0.4rem' }}>
+                <div className="row-inline" style={{ gap: '0.4rem', flexWrap: 'wrap' }}>
                   <h1 className="ds-profile-name">{profile.fullName}</h1>
                   <VerifiedBlueBadge size={18} />
+                  {(profile.isSelf ? isSelfOnline && privacy.showOnlinePresence : isUserOnline(profile.id)) && (
+                    <span className="ym-msg-online-pill ym-profile-online-badge">
+                      <span className="ym-presence-dot online" aria-hidden="true" />
+                      <span>{ar ? 'متصل الآن' : 'Online now'}</span>
+                    </span>
+                  )}
                   <span className="badge">
                     {profile.accountVisibility === 'private' ? <LockIcon size={12} /> : <GlobeIcon size={12} />}
                     {profile.accountVisibility === 'private' ? (ar ? 'حساب خاص' : 'Private') : ar ? 'حساب عام' : 'Public'}
@@ -917,7 +950,12 @@ export function SocialPrivacyPanel({
                       type="button"
                       className="btn btn-secondary btn-sm"
                       onClick={() =>
-                        onOpenChatWith({ id: profile.id, username: profile.username, fullName: profile.fullName })
+                        onOpenChatWith({
+                          id: profile.id,
+                          username: profile.username,
+                          fullName: profile.fullName,
+                          avatarMediaId: profile.avatarMediaId,
+                        })
                       }
                     >
                       <MessageCircleIcon size={15} />
@@ -1110,6 +1148,7 @@ export function SocialPrivacyPanel({
                   onShare={onSharePost}
                   onToggleComments={toggleComments}
                   onAddComment={onAddComment}
+                  onEditComment={onEditComment}
                   onDeleteComment={onDeleteComment}
                   onReactComment={onReactComment}
                 />
@@ -1239,22 +1278,54 @@ export function SocialPrivacyPanel({
             />
           ) : (
             <div className="grid-2">
-              {connUsers.map((u) => (
-                <div key={u.id} className="ds-member-card">
-                  <button type="button" className="ds-person-link" onClick={() => openUserProfile(u.username)}>
-                    <Avatar name={u.fullName} mediaId={u.avatarMediaId} token={token} size="md" />
-                    <div style={{ textAlign: 'start', minWidth: 0 }}>
-                      <div className="post-author-name">{u.fullName}</div>
-                      <div className="mono" style={{ fontSize: '0.78rem', color: 'var(--yamna-text-secondary)' }}>
-                        @{u.username}
+              {connUsers.map((u) => {
+                const online = u.id === currentUser.id ? isSelfOnline && privacy.showOnlinePresence : isUserOnline(u.id);
+                return (
+                  <div key={u.id} className="ds-member-card">
+                    <button type="button" className="ds-person-link" onClick={() => openUserProfile(u.username)}>
+                      <Avatar name={u.fullName} mediaId={u.avatarMediaId} token={token} size="md" online={online} />
+                      <div style={{ textAlign: 'start', minWidth: 0 }}>
+                        <div className="row-inline" style={{ gap: '0.35rem', flexWrap: 'wrap' }}>
+                          <span className="post-author-name">{u.fullName}</span>
+                          {online && <span className="ym-msg-online-pill">{ar ? 'متصل الآن' : 'Online'}</span>}
+                        </div>
+                        <div className="row-inline" style={{ gap: '0.35rem', flexWrap: 'wrap', marginTop: '0.12rem' }}>
+                          <span className="mono" style={{ fontSize: '0.78rem', color: 'var(--yamna-text-secondary)' }}>
+                            @{u.username}
+                          </span>
+                          {(u.mutualFriendsCount ?? 0) > 0 && (
+                            <span className="ym-mutual-badge">
+                              {u.mutualFriendsCount} {ar ? 'صديق مشترك' : 'mutual'}
+                            </span>
+                          )}
+                        </div>
                       </div>
+                    </button>
+                    <div className="row-inline" style={{ gap: '0.35rem' }}>
+                      {onOpenChatWith && u.id !== currentUser.id && (
+                        <button
+                          type="button"
+                          className="btn btn-soft btn-sm"
+                          onClick={() =>
+                            onOpenChatWith({
+                              id: u.id,
+                              username: u.username,
+                              fullName: u.fullName,
+                              avatarMediaId: u.avatarMediaId,
+                            })
+                          }
+                        >
+                          <MessageCircleIcon size={14} />
+                          <span>{ar ? 'مراسلة' : 'Chat'}</span>
+                        </button>
+                      )}
+                      <button type="button" className="btn btn-secondary btn-sm" onClick={() => openUserProfile(u.username)}>
+                        {ar ? 'الملف' : 'Profile'}
+                      </button>
                     </div>
-                  </button>
-                  <button type="button" className="btn btn-secondary btn-sm" onClick={() => openUserProfile(u.username)}>
-                    {ar ? 'الملف' : 'Profile'}
-                  </button>
-                </div>
-              ))}
+                  </div>
+                );
+              })}
             </div>
           )}
         </section>
@@ -1433,22 +1504,35 @@ export function SocialPrivacyPanel({
               <p className="ds-rail-empty">{ar ? 'لا يوجد أعضاء ظاهرون بهذا البحث.' : 'No visible members match.'}</p>
             ) : (
               <div className="stack" style={{ gap: '0.6rem' }}>
-                {directory.map((u) => (
-                  <div key={u.id} className="ds-member-card">
-                    <button type="button" className="ds-person-link" onClick={() => openUserProfile(u.username)}>
-                      <Avatar name={u.fullName} mediaId={u.avatarMediaId} token={token} size="md" />
-                      <div style={{ textAlign: 'start', minWidth: 0 }}>
-                        <div className="post-author-name">{u.fullName}</div>
-                        <div className="mono" style={{ fontSize: '0.76rem', color: 'var(--yamna-text-secondary)' }}>
-                          @{u.username} · {u.accountVisibility === 'private' ? (ar ? 'خاص' : 'Private') : ar ? 'عام' : 'Public'}
+                {directory.map((u) => {
+                  const online = isUserOnline(u.id);
+                  return (
+                    <div key={u.id} className="ds-member-card">
+                      <button type="button" className="ds-person-link" onClick={() => openUserProfile(u.username)}>
+                        <Avatar name={u.fullName} mediaId={u.avatarMediaId} token={token} size="md" online={online} />
+                        <div style={{ textAlign: 'start', minWidth: 0 }}>
+                          <div className="row-inline" style={{ gap: '0.35rem', flexWrap: 'wrap' }}>
+                            <span className="post-author-name">{u.fullName}</span>
+                            {online && <span className="ym-msg-online-pill">{ar ? 'متصل الآن' : 'Online'}</span>}
+                          </div>
+                          <div className="row-inline" style={{ gap: '0.35rem', flexWrap: 'wrap', marginTop: '0.12rem' }}>
+                            <span className="mono" style={{ fontSize: '0.76rem', color: 'var(--yamna-text-secondary)' }}>
+                              @{u.username} · {u.accountVisibility === 'private' ? (ar ? 'خاص' : 'Private') : ar ? 'عام' : 'Public'}
+                            </span>
+                            {(u.mutualFriendsCount ?? 0) > 0 && (
+                              <span className="ym-mutual-badge">
+                                {u.mutualFriendsCount} {ar ? 'صديق مشترك' : 'mutual'}
+                              </span>
+                            )}
+                          </div>
                         </div>
-                      </div>
-                    </button>
-                    <button type="button" className="btn btn-soft btn-sm" onClick={() => openUserProfile(u.username)}>
-                      {ar ? 'عرض الملف' : 'View'}
-                    </button>
-                  </div>
-                ))}
+                      </button>
+                      <button type="button" className="btn btn-soft btn-sm" onClick={() => openUserProfile(u.username)}>
+                        {ar ? 'عرض الملف' : 'View'}
+                      </button>
+                    </div>
+                  );
+                })}
               </div>
             )}
           </section>

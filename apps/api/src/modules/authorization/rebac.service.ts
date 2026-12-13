@@ -10,6 +10,8 @@ export type FriendRequestPolicy = 'everyone' | 'friends_of_friends' | 'no_one';
 export type MessagePolicy = 'everyone' | 'friends_only' | 'message_requests';
 export type FriendsListVisibility = 'public' | 'friends' | 'only_me';
 export type PostAudience = 'public' | 'followers' | 'friends' | 'only_me';
+export type LastSeenPolicy = 'friends' | 'nobody';
+export type CallPolicy = 'friends_only' | 'accepted_chats' | 'no_one';
 
 export interface PrivacySettings {
   whoCanSendFriendRequests: FriendRequestPolicy;
@@ -17,15 +19,21 @@ export interface PrivacySettings {
   whoCanSeeFriendsList: FriendsListVisibility;
   defaultPostAudience: PostAudience;
   showOnlinePresence: boolean;
+  whoCanSeeLastSeen: LastSeenPolicy;
+  sendReadReceipts: boolean;
+  whoCanCall: CallPolicy;
 }
 
-/** Privacy-first defaults (BR-INV-03). Applied when a user has no stored row. */
+/** Privacy-first defaults (BR-INV-03 + CHAT-DEC-05/09 Option A). Applied when a user has no stored row. */
 export const DEFAULT_PRIVACY_SETTINGS: PrivacySettings = {
   whoCanSendFriendRequests: 'everyone',
   whoCanMessage: 'message_requests',
   whoCanSeeFriendsList: 'friends',
   defaultPostAudience: 'friends',
   showOnlinePresence: false,
+  whoCanSeeLastSeen: 'nobody',
+  sendReadReceipts: true,
+  whoCanCall: 'friends_only',
 };
 
 export interface TargetUser {
@@ -36,8 +44,13 @@ export interface TargetUser {
   avatarMediaId: string | null;
   coverMediaId: string | null;
   city: string | null;
+  hometown: string | null;
   workTitle: string | null;
+  education: string | null;
+  relationshipStatus: string | null;
+  profileCategory: string | null;
   websiteUrl: string | null;
+  pinnedPostId: string | null;
   accountVisibility: 'public' | 'private';
   accountStatus: string;
   createdAt: string;
@@ -63,8 +76,13 @@ interface UserRow {
   avatar_media_id: string | number | null;
   cover_media_id: string | number | null;
   city: string | null;
+  hometown?: string | null;
   work_title: string | null;
+  education?: string | null;
+  relationship_status?: string | null;
+  profile_category?: string | null;
   website_url: string | null;
+  pinned_post_id?: string | number | null;
   account_visibility: 'public' | 'private';
   account_status: string;
   created_at: string | Date;
@@ -76,6 +94,9 @@ interface PrivacyRow {
   who_can_see_friends_list: FriendsListVisibility;
   default_post_audience: PostAudience;
   show_online_presence: boolean;
+  who_can_see_last_seen?: LastSeenPolicy;
+  send_read_receipts?: boolean;
+  who_can_call?: CallPolicy;
 }
 
 /**
@@ -85,7 +106,7 @@ interface PrivacyRow {
  */
 @Injectable()
 export class RebacService {
-  constructor(@Inject(DatabaseService) private readonly db: DatabaseService) {}
+  constructor(@Inject(DatabaseService) private readonly db: DatabaseService) { }
 
   isVisibleStatus(status: string): boolean {
     return (VISIBLE_ACCOUNT_STATUSES as readonly string[]).includes(status);
@@ -100,8 +121,13 @@ export class RebacService {
       avatarMediaId: row.avatar_media_id !== null && row.avatar_media_id !== undefined ? String(row.avatar_media_id) : null,
       coverMediaId: row.cover_media_id !== null && row.cover_media_id !== undefined ? String(row.cover_media_id) : null,
       city: row.city ?? null,
+      hometown: row.hometown ?? null,
       workTitle: row.work_title ?? null,
+      education: row.education ?? null,
+      relationshipStatus: row.relationship_status ?? null,
+      profileCategory: row.profile_category ?? null,
       websiteUrl: row.website_url ?? null,
+      pinnedPostId: row.pinned_post_id !== null && row.pinned_post_id !== undefined ? String(row.pinned_post_id) : null,
       accountVisibility: row.account_visibility,
       accountStatus: row.account_status,
       createdAt: new Date(row.created_at).toISOString(),
@@ -110,7 +136,8 @@ export class RebacService {
 
   async findUserByUsername(username: string, exec: DbExecutor = this.db): Promise<TargetUser | null> {
     const res = await exec.query<UserRow>(
-      `SELECT id, username, full_name, bio, avatar_media_id, cover_media_id, city, work_title, website_url,
+      `SELECT id, username, full_name, bio, avatar_media_id, cover_media_id, city, hometown, work_title, education,
+              relationship_status, profile_category, website_url, pinned_post_id,
               account_visibility, account_status, created_at
        FROM users WHERE LOWER(username) = LOWER($1)`,
       [username],
@@ -120,7 +147,8 @@ export class RebacService {
 
   async findUserById(userId: string, exec: DbExecutor = this.db): Promise<TargetUser | null> {
     const res = await exec.query<UserRow>(
-      `SELECT id, username, full_name, bio, avatar_media_id, cover_media_id, city, work_title, website_url,
+      `SELECT id, username, full_name, bio, avatar_media_id, cover_media_id, city, hometown, work_title, education,
+              relationship_status, profile_category, website_url, pinned_post_id,
               account_visibility, account_status, created_at
        FROM users WHERE id = $1`,
       [userId],
@@ -131,7 +159,7 @@ export class RebacService {
   async getPrivacySettings(userId: string, exec: DbExecutor = this.db): Promise<PrivacySettings> {
     const res = await exec.query<PrivacyRow>(
       `SELECT who_can_send_friend_requests, who_can_message, who_can_see_friends_list,
-              default_post_audience, show_online_presence
+              default_post_audience, show_online_presence, who_can_see_last_seen, send_read_receipts, who_can_call
        FROM user_privacy_settings WHERE user_id = $1`,
       [userId],
     );
@@ -143,6 +171,10 @@ export class RebacService {
       whoCanSeeFriendsList: r.who_can_see_friends_list,
       defaultPostAudience: r.default_post_audience,
       showOnlinePresence: Boolean(r.show_online_presence),
+      whoCanSeeLastSeen: r.who_can_see_last_seen === 'friends' ? 'friends' : 'nobody',
+      sendReadReceipts: r.send_read_receipts !== undefined ? Boolean(r.send_read_receipts) : true,
+      whoCanCall:
+        r.who_can_call === 'accepted_chats' || r.who_can_call === 'no_one' ? r.who_can_call : 'friends_only',
     };
   }
 
@@ -198,9 +230,9 @@ export class RebacService {
       friendRequest:
         r.req_id !== null
           ? {
-              id: String(r.req_id),
-              direction: String(r.req_sender) === viewerId ? 'outgoing' : 'incoming',
-            }
+            id: String(r.req_id),
+            direction: String(r.req_sender) === viewerId ? 'outgoing' : 'incoming',
+          }
           : null,
     };
   }

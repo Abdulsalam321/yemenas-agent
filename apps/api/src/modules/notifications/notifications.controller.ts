@@ -10,6 +10,7 @@ const updatePrefsSchema = z
     pushEnabled: z.boolean().optional(),
     emailEnabled: z.boolean().optional(),
     friendRequestsPush: z.boolean().optional(),
+    messagesPush: z.boolean().optional(),
     commentsPush: z.boolean().optional(),
     reactionsPush: z.boolean().optional(),
     groupsPush: z.boolean().optional(),
@@ -18,8 +19,17 @@ const updatePrefsSchema = z
 
 const registerDeviceSchema = z
   .object({
-    token: z.string().trim().min(16).max(512),
-    platform: z.enum(['android', 'web']).default('android'),
+    token: z.string().trim().min(16).max(1024),
+    platform: z.enum(['android', 'ios', 'web']).default('android'),
+    provider: z.enum(['firebase', 'apns', 'web_push']).optional(),
+    deviceLabel: z.string().trim().max(100).optional(),
+    webPushKeys: z
+      .object({
+        p256dh: z.string().trim().min(16).max(512),
+        auth: z.string().trim().min(8).max(256),
+      })
+      .strict()
+      .optional(),
   })
   .strict();
 
@@ -34,13 +44,17 @@ export class NotificationsController {
     @Query('cursor') cursorRaw?: string,
     @Query('sinceId') sinceIdRaw?: string,
     @Query('limit') limitRaw?: string,
+    @Query('unreadOnly') unreadOnlyRaw?: string,
+    @Query('category') categoryRaw?: string,
   ) {
     const limit = limitRaw ? Number(limitRaw) : undefined;
+    const unreadOnly = unreadOnlyRaw === 'true' || unreadOnlyRaw === '1';
     const page = await this.notifications.listInbox(
       req.auth!,
       parseOptionalCursor(cursorRaw),
       limit && Number.isFinite(limit) ? limit : undefined,
       parseOptionalSinceId(sinceIdRaw),
+      { unreadOnly, category: categoryRaw?.trim() || undefined },
     );
     return withMeta(page.items, {
       cursor: page.nextCursor,
@@ -61,6 +75,17 @@ export class NotificationsController {
     return this.notifications.markRead(req.auth!, parseIdParam(idRaw, 'notificationId'));
   }
 
+  @Post('notifications/:notificationId/unread')
+  @HttpCode(HttpStatus.OK)
+  async markUnread(@Req() req: YamnaRequest, @Param('notificationId') idRaw: string) {
+    return this.notifications.markUnread(req.auth!, parseIdParam(idRaw, 'notificationId'));
+  }
+
+  @Delete('notifications/:notificationId')
+  async deleteNotification(@Req() req: YamnaRequest, @Param('notificationId') idRaw: string) {
+    return this.notifications.deleteNotification(req.auth!, parseIdParam(idRaw, 'notificationId'));
+  }
+
   @Get('notifications/preferences')
   async getPrefs(@Req() req: YamnaRequest) {
     return this.notifications.getPreferencesByUserId(req.auth!.userId);
@@ -75,7 +100,16 @@ export class NotificationsController {
   @Post('devices')
   async registerDevice(@Req() req: YamnaRequest, @Body() body: unknown) {
     const parsed = registerDeviceSchema.parse(body);
-    return this.notifications.registerDeviceToken(req.auth!, parsed.token, parsed.platform);
+    return this.notifications.registerDeviceToken(req.auth!, parsed.token, parsed.platform, {
+      provider: parsed.provider,
+      deviceLabel: parsed.deviceLabel,
+      webPushKeys: parsed.webPushKeys,
+    });
+  }
+
+  @Delete('devices/by-id/:deviceId')
+  async unregisterDeviceById(@Req() req: YamnaRequest, @Param('deviceId') deviceId: string) {
+    return this.notifications.unregisterDeviceById(req.auth!, parseIdParam(deviceId, 'deviceId'));
   }
 
   @Delete('devices/:token')

@@ -1,0 +1,812 @@
+/* ============================================================================
+ * YAMNA — FACEBOOK COMET COMMENTS & THREADED REPLIES
+ * Curved RTL/LTR Branch Connectors · Shrink-Wrapped 18px Pill Bubbles
+ * Floating Corner Reaction Pills · 6-Emoji Hover Tray · Hover ••• Menu
+ * Inline Reply Composer · Auto-Growing Pill Input · Dark Mode & Mobile Ready
+ * ============================================================================ */
+
+/* --- 1. CONTAINERS & SORT HEADER --- */
+.ym-cmt-preview {
+  margin-top: 0.55rem;
+  padding-top: 0.55rem;
+  border-top: 1px solid var(--yamna-border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.ym-cmt-view-more-btn {
+  align-self: flex-start;
+  border: 0;
+  background: transparent;
+  padding: 0.1rem 0.2rem;
+  color: var(--yamna-text-secondary);
+  font-size: 0.86rem;
+  font-weight: 700;
+  cursor: pointer;
+  font-family: inherit;
+}
+
+.ym-cmt-view-more-btn:hover {
+  color: var(--yamna-text-primary);
+  text-decoration: underline;
+}
+
+.ym-cmt-section {
+  margin-top: 0.55rem;
+  padding-top: 0.5rem;
+  border-top: 1px solid var(--yamna-border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+}
+
+/* Compact Scrollable Rail / Mobile Sheet Variant (Reels Companion Panel & Mobile Sheet) */
+.ym-cmt-section.is-compact-rail {
+  flex: 1;
+  min-height: 0;
+  margin-top: 0;
+  padding-top: 0.35rem;
+  border-top: 0;
+  gap: 0;
+}
+
+.ym-cmt-scroll-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  padding-inline: 0.1rem;
+  padding-bottom: 0.65rem;
+}
+
+.ym-cmt-section.is-compact-rail .ym-cmt-main-composer {
+  margin-top: 0;
+  padding-top: 0.5rem;
+  border-top: 1px solid var(--yamna-border-subtle);
+  flex-shrink: 0;
+}
+
+.ym-cmt-section.is-compact-rail .ym-cmt-branch-item {
+  padding-inline-start: 34px;
+}
+
+.ym-cmt-section.is-compact-rail .ym-cmt-branch-item::before {
+  width: 17px;
+}
+
+.ym-cmt-section.is-compact-rail .ym-cmt-react-tray {
+  inset-inline-start: 0;
+}
+
+.ym-cmt-sort-bar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  padding-inline: 0.1rem;
+}
+
+.ym-cmt-sort-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  border: 0;
+  background: transparent;
+  color: var(--yamna-text-secondary);
+  font-size: 0.86rem;
+  font-weight: 700;
+  padding: 0.22rem 0.45rem;
+  border-radius: 6px;
+  cursor: pointer;
+  font-family: inherit;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.ym-cmt-sort-trigger:hover {
+  background-color: var(--yamna-surface-subtle);
+  color: var(--yamna-text-primary);
+}
+
+.ym-cmt-sort-menu {
+  min-width: 240px;
+  inset-inline-start: 0;
+  inset-inline-end: auto;
+  z-index: 60;
+}
+
+.ym-cmt-sort-option {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.1rem;
+  padding: 0.5rem 0.65rem;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  text-align: start;
+  cursor: pointer;
+  font-family: inherit;
+  transition: background-color 140ms ease;
+}
+
+.ym-cmt-sort-option:hover {
+  background-color: var(--yamna-surface-subtle);
+}
+
+.ym-cmt-sort-option.active {
+  background-color: var(--yamna-primary-light);
+}
+
+.ym-cmt-sort-option strong {
+  font-size: 0.86rem;
+  font-weight: 700;
+  color: var(--yamna-text-primary);
+}
+
+.ym-cmt-sort-option.active strong {
+  color: var(--yamna-primary);
+}
+
+.ym-cmt-sort-option span {
+  font-size: 0.75rem;
+  color: var(--yamna-text-secondary);
+  line-height: 1.32;
+}
+
+.ym-cmt-empty {
+  padding: 0.4rem 0.2rem;
+  font-size: 0.84rem;
+  color: var(--yamna-text-secondary);
+}
+
+.ym-cmt-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+}
+
+/* --- 2. CURVED FACEBOOK THREAD CONNECTOR GEOMETRY (RTL & LTR NATIVE) --- */
+.ym-cmt-thread {
+  position: relative;
+  --ym-cmt-line: #d4d8e0;
+}
+
+/* Vertical spine dropping straight from the center of the 32px parent avatar (x = 15px)
+ * down into the branch container */
+.ym-cmt-thread.has-branch > .ym-cmt-item::after {
+  content: '';
+  position: absolute;
+  top: 36px;
+  bottom: -6px;
+  inset-inline-start: 15px;
+  width: 2px;
+  background-color: var(--ym-cmt-line);
+  pointer-events: none;
+}
+
+.ym-cmt-branches {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+}
+
+.ym-cmt-branch-item {
+  position: relative;
+  padding-inline-start: 42px;
+  padding-top: 0.42rem;
+}
+
+/* Curved L-shaped elbow connector into each reply avatar / toggle / inline composer!
+ * Uses CSS Logical Properties (`border-inline-start` + `border-block-end` + `border-end-start-radius`)
+ * so RTL curves cleanly down-and-left and LTR curves cleanly down-and-right! */
+.ym-cmt-branch-item::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  inset-inline-start: 15px;
+  width: 23px;
+  height: 20px;
+  border-inline-start: 2px solid var(--ym-cmt-line);
+  border-block-end: 2px solid var(--ym-cmt-line);
+  border-end-start-radius: 12px;
+  pointer-events: none;
+}
+
+/* Continuing vertical spine between sibling branches (stops cleanly on `.is-last`!) */
+.ym-cmt-branch-item:not(.is-last)::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  inset-inline-start: 15px;
+  width: 2px;
+  background-color: var(--ym-cmt-line);
+  pointer-events: none;
+}
+
+/* --- 3. COMMENT ITEM ROW, AVATAR & SHRINK-WRAPPED 18PX BUBBLE --- */
+.ym-cmt-item {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+}
+
+.ym-cmt-item.is-menu-open {
+  z-index: 35;
+}
+
+.ym-cmt-avatar-link {
+  display: inline-flex;
+  flex-shrink: 0;
+  margin-top: 0.1rem;
+  text-decoration: none;
+  position: relative;
+  z-index: 2;
+}
+
+.ym-cmt-item:not(.is-reply) .ym-cmt-avatar-link .avatar.sm {
+  width: 32px;
+  height: 32px;
+  font-size: 0.78rem;
+}
+
+.ym-cmt-item.is-reply .ym-cmt-avatar-link .avatar.xs {
+  width: 24px;
+  height: 24px;
+  font-size: 0.68rem;
+}
+
+.ym-cmt-content-col {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+}
+
+.ym-cmt-bubble-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  max-width: 100%;
+}
+
+/* Shrink-Wrapped Facebook 18px Pill Bubble */
+.ym-cmt-bubble {
+  position: relative;
+  display: inline-block;
+  width: fit-content;
+  max-width: 100%;
+  padding: 0.48rem 0.78rem 0.52rem;
+  border-radius: 18px;
+  background-color: #f0f2f5;
+  color: var(--yamna-text-primary);
+  word-break: break-word;
+}
+
+.ym-cmt-bubble.has-reactions {
+  padding-bottom: 0.56rem;
+}
+
+.ym-cmt-author-line {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  margin-bottom: 0.08rem;
+}
+
+.ym-cmt-author-name {
+  font-size: 0.8125rem;
+  font-weight: 700;
+  color: var(--yamna-text-primary);
+  text-decoration: none;
+  line-height: 1.25;
+}
+
+.ym-cmt-author-name:hover {
+  text-decoration: underline;
+  color: var(--yamna-text-primary);
+}
+
+/* Facebook Signature "Author" / "المؤلف" Pill Badge */
+.ym-cmt-author-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.06rem 0.42rem;
+  border-radius: 999px;
+  background-color: var(--yamna-primary-light);
+  color: var(--yamna-primary);
+  font-size: 0.68rem;
+  font-weight: 800;
+  line-height: 1.3;
+}
+
+.ym-cmt-text {
+  font-size: 0.92rem;
+  line-height: 1.38;
+  color: var(--yamna-text-primary);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.ym-cmt-item.is-reply .ym-cmt-text {
+  font-size: 0.89rem;
+}
+
+/* Bold @Mention Tag inside Reply Bubble */
+.ym-cmt-mention {
+  font-weight: 700;
+  color: var(--yamna-primary);
+}
+
+.ym-cmt-see-more {
+  border: 0;
+  background: transparent;
+  padding: 0.1rem 0 0;
+  color: var(--yamna-text-secondary);
+  font-size: 0.82rem;
+  font-weight: 700;
+  cursor: pointer;
+  font-family: inherit;
+}
+
+.ym-cmt-see-more:hover {
+  text-decoration: underline;
+  color: var(--yamna-text-primary);
+}
+
+/* --- 4. FLOATING BOTTOM-CORNER REACTION PILL ON BUBBLE --- */
+.ym-cmt-react-pill {
+  position: absolute;
+  bottom: -9px;
+  inset-inline-end: -6px;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.22rem;
+  padding: 0.1rem 0.4rem 0.1rem 0.34rem;
+  border-radius: 999px;
+  background-color: var(--yamna-surface);
+  border: 1px solid var(--yamna-border-subtle);
+  box-shadow: 0 1px 4px rgba(15, 16, 20, 0.18);
+  z-index: 4;
+  line-height: 1;
+}
+
+.ym-cmt-react-pill-emojis {
+  display: inline-flex;
+  align-items: center;
+}
+
+.ym-cmt-react-pill-emoji {
+  font-size: 0.78rem;
+  line-height: 1;
+}
+
+.ym-cmt-react-pill-emoji + .ym-cmt-react-pill-emoji {
+  margin-inline-start: -2px;
+}
+
+.ym-cmt-react-pill-count {
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: var(--yamna-text-secondary);
+}
+
+/* --- 5. HOVER-REVEALED CIRCULAR (•••) BUTTON BESIDE BUBBLE --- */
+.ym-cmt-more-anchor {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.ym-cmt-more-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  border: 0;
+  background-color: transparent;
+  color: var(--yamna-text-secondary);
+  display: inline-grid;
+  place-items: center;
+  cursor: pointer;
+  transition: opacity 140ms ease, background-color 140ms ease, color 140ms ease;
+}
+
+.ym-cmt-more-btn:hover {
+  background-color: var(--yamna-surface-subtle);
+  color: var(--yamna-text-primary);
+}
+
+@media (hover: hover) and (pointer: fine) and (min-width: 768px) {
+  .ym-cmt-more-btn {
+    opacity: 0;
+  }
+
+  .ym-cmt-item:hover .ym-cmt-more-btn,
+  .ym-cmt-item:focus-within .ym-cmt-more-btn,
+  .ym-cmt-item.is-menu-open .ym-cmt-more-btn,
+  .ym-cmt-more-btn:hover {
+    opacity: 1;
+  }
+}
+
+.ym-cmt-menu {
+  min-width: 175px;
+  inset-inline-end: 0;
+  z-index: 65;
+}
+
+/* --- 6. CLEAN ACTION ROW (TIME · LIKE + 6-EMOJI TRAY · REPLY · EDITED) --- */
+.ym-cmt-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.72rem;
+  padding-inline-start: 0.72rem;
+  margin-top: 0.24rem;
+  font-size: 0.75rem;
+  color: var(--yamna-text-secondary);
+}
+
+.ym-cmt-time {
+  color: var(--yamna-text-secondary);
+  font-weight: 500;
+}
+
+.ym-cmt-action-btn {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  color: var(--yamna-text-secondary);
+  font-size: 0.75rem;
+  font-weight: 700;
+  cursor: pointer;
+  font-family: inherit;
+  transition: color 120ms ease;
+}
+
+.ym-cmt-action-btn:hover {
+  text-decoration: underline;
+  color: var(--yamna-text-primary);
+}
+
+.ym-cmt-action-btn.is-reacted {
+  font-weight: 800;
+}
+
+.ym-cmt-edited-label {
+  font-size: 0.72rem;
+  color: var(--yamna-text-muted);
+  font-weight: 600;
+}
+
+/* Floating 6-Emoji Reaction Tray on Comment Like Button */
+.ym-cmt-react-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.ym-cmt-react-tray {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  inset-inline-start: -10px;
+  display: flex;
+  align-items: center;
+  gap: 0.18rem;
+  padding: 0.28rem 0.42rem;
+  border-radius: 999px;
+  background-color: var(--yamna-surface);
+  border: 1px solid var(--yamna-border);
+  box-shadow: 0 6px 20px rgba(15, 16, 20, 0.2);
+  z-index: 70;
+}
+
+.ym-cmt-tray-emoji {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  border: 0;
+  background: transparent;
+  font-size: 1.15rem;
+  line-height: 1;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  transition: transform 140ms cubic-bezier(0.22, 1, 0.36, 1), background-color 140ms ease;
+}
+
+.ym-cmt-tray-emoji:hover,
+.ym-cmt-tray-emoji.selected {
+  transform: scale(1.26) translateY(-2px);
+  background-color: var(--yamna-primary-light);
+}
+
+/* --- 7. REPLIES EXPAND / COLLAPSE TOGGLE BUTTON --- */
+.ym-cmt-replies-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  border: 0;
+  background: transparent;
+  padding: 0.18rem 0.4rem;
+  border-radius: 8px;
+  color: var(--yamna-text-secondary);
+  font-size: 0.81rem;
+  font-weight: 700;
+  cursor: pointer;
+  font-family: inherit;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.ym-cmt-replies-toggle:hover {
+  background-color: var(--yamna-surface-subtle);
+  color: var(--yamna-text-primary);
+}
+
+.ym-cmt-replies-toggle strong {
+  color: var(--yamna-text-primary);
+  font-weight: 700;
+}
+
+.ym-cmt-replies-toggle .avatar.xs {
+  width: 20px;
+  height: 20px;
+  font-size: 0.62rem;
+}
+
+.ym-cmt-collapse-replies {
+  border: 0;
+  background: transparent;
+  padding: 0.14rem 0.35rem;
+  border-radius: 6px;
+  color: var(--yamna-text-secondary);
+  font-size: 0.78rem;
+  font-weight: 700;
+  cursor: pointer;
+  font-family: inherit;
+}
+
+.ym-cmt-collapse-replies:hover {
+  color: var(--yamna-text-primary);
+  text-decoration: underline;
+}
+
+/* --- 8. INLINE COMMENT EDIT BOX --- */
+.ym-cmt-edit-box {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.ym-cmt-edit-textarea {
+  width: 100%;
+  padding: 0.55rem 0.78rem;
+  border-radius: 14px;
+  border: 1.5px solid var(--yamna-primary);
+  background-color: var(--yamna-surface);
+  color: var(--yamna-text-primary);
+  font-size: 0.9rem;
+  line-height: 1.42;
+  font-family: inherit;
+  resize: vertical;
+  outline: none;
+}
+
+.ym-cmt-edit-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.ym-cmt-edit-hint {
+  font-size: 0.72rem;
+  color: var(--yamna-text-secondary);
+}
+
+/* --- 9. FACEBOOK AUTO-GROWING PILL COMPOSER (MAIN & INLINE REPLY) --- */
+.ym-cmt-main-composer {
+  margin-top: 0.15rem;
+}
+
+.ym-cmt-composer {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+  width: 100%;
+}
+
+.ym-cmt-composer:not(.is-reply) .avatar.sm {
+  width: 32px;
+  height: 32px;
+  margin-top: 0.15rem;
+}
+
+.ym-cmt-composer.is-reply .avatar.xs {
+  width: 24px;
+  height: 24px;
+  margin-top: 0.35rem;
+}
+
+.ym-cmt-composer-box {
+  flex: 1;
+  min-width: 0;
+  border-radius: 20px;
+  background-color: #f0f2f5;
+  border: 1px solid transparent;
+  padding: 0.28rem 0.5rem 0.28rem 0.75rem;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.ym-cmt-composer-box:focus-within {
+  background-color: var(--yamna-surface);
+  border-color: var(--yamna-border);
+  box-shadow: 0 0 0 2px rgba(176, 16, 56, 0.1);
+}
+
+.ym-cmt-reply-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  margin-bottom: 0.22rem;
+  padding: 0.08rem 0.45rem;
+  border-radius: 999px;
+  background-color: var(--yamna-primary-light);
+  color: var(--yamna-primary);
+  font-size: 0.72rem;
+  font-weight: 700;
+}
+
+.ym-cmt-reply-tag-close {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  padding: 0;
+  display: inline-grid;
+  place-items: center;
+  cursor: pointer;
+}
+
+.ym-cmt-composer-inner {
+  display: flex;
+  align-items: flex-end;
+  gap: 0.35rem;
+}
+
+.ym-cmt-textarea {
+  flex: 1;
+  min-width: 0;
+  min-height: 26px;
+  max-height: 128px;
+  padding: 0.24rem 0.15rem;
+  border: 0;
+  background: transparent;
+  color: var(--yamna-text-primary);
+  font-size: 0.9rem;
+  line-height: 1.38;
+  font-family: inherit;
+  resize: none;
+  outline: none;
+}
+
+.ym-cmt-textarea::placeholder {
+  color: var(--yamna-text-secondary);
+}
+
+.ym-cmt-textarea:focus,
+.ym-cmt-textarea:focus-visible {
+  outline: none;
+  box-shadow: none;
+}
+
+.ym-cmt-composer-tools {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.18rem;
+  flex-shrink: 0;
+  padding-bottom: 0.08rem;
+}
+
+.ym-cmt-tool-btn,
+.ym-cmt-send-btn {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  border: 0;
+  background: transparent;
+  color: var(--yamna-text-secondary);
+  display: inline-grid;
+  place-items: center;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.ym-cmt-tool-btn:hover {
+  background-color: rgba(15, 16, 20, 0.07);
+  color: var(--yamna-text-primary);
+}
+
+.ym-cmt-send-btn.is-ready {
+  color: var(--yamna-primary);
+}
+
+.ym-cmt-send-btn.is-ready:hover {
+  background-color: var(--yamna-primary-light);
+}
+
+.ym-cmt-send-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.ym-cmt-emoji-popover {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  inset-inline-end: 0;
+  display: grid;
+  grid-template-columns: repeat(5, 32px);
+  gap: 0.15rem;
+  padding: 0.4rem;
+  border-radius: 12px;
+  background-color: var(--yamna-surface);
+  border: 1px solid var(--yamna-border);
+  box-shadow: var(--yamna-shadow-lg);
+  z-index: 75;
+}
+
+.ym-cmt-emoji-btn {
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  border: 0;
+  background: transparent;
+  font-size: 1.12rem;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+}
+
+.ym-cmt-emoji-btn:hover {
+  background-color: var(--yamna-surface-subtle);
+  transform: scale(1.12);
+}
+
+/* --- 10. MOBILE & DARK THEME --- */
+@media (max-width: 767px) {
+  .ym-cmt-branch-item {
+    padding-inline-start: 34px;
+  }
+
+  .ym-cmt-branch-item::before {
+    width: 17px;
+  }
+
+  .ym-cmt-more-btn {
+    opacity: 0.85;
+  }
+}
+
+[data-theme='dark'] .ym-cmt-thread {
+  --ym-cmt-line: #3e424c;
+}
+
+[data-theme='dark'] .ym-cmt-bubble,
+[data-theme='dark'] .ym-cmt-composer-box {
+  background-color: #2b2e36;
+}
+
+[data-theme='dark'] .ym-cmt-composer-box:focus-within {
+  background-color: #23262d;
+}
+
+[data-theme='dark'] .ym-cmt-tool-btn:hover {
+  background-color: rgba(255, 255, 255, 0.08);
+}

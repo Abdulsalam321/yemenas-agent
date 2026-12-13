@@ -508,8 +508,8 @@ export function FacebookAuthShell({
       {/* Mobile-First Auth Landing (Phones: Logo + Login Card Above Fold | Desktop: Facebook Split) */}
       <div className="fb-auth-page">
         {/* Compact Mobile-Only Brand Header (Visible < 900px right above Login Card) */}
-        <div className="fb-auth-mobile-header">
-          <h1 className="fb-brand-display">{t.brand}</h1>
+        <div className="fb-auth-mobile-header" aria-hidden="true">
+          <div className="fb-brand-display">{t.brand}</div>
           <p className="fb-brand-tagline">
             {ar
               ? 'تواصل مع مجتمعك اليمني بخصوصية وحرية وعدالة.'
@@ -533,7 +533,7 @@ export function FacebookAuthShell({
               <div className="hero-pillar-icon">
                 <ShieldIcon size={18} />
               </div>
-              <div>
+              <div className="hero-pillar-copy">
                 <strong>{ar ? 'خصوصية حسب التصميم' : 'Privacy by Design'}</strong>
                 <span>
                   {ar
@@ -546,7 +546,7 @@ export function FacebookAuthShell({
               <div className="hero-pillar-icon">
                 <UsersIcon size={18} />
               </div>
-              <div>
+              <div className="hero-pillar-copy">
                 <strong>{ar ? 'مجتمعات وصفحات وموجز' : 'Communities & Feed'}</strong>
                 <span>
                   {ar
@@ -562,7 +562,7 @@ export function FacebookAuthShell({
               >
                 <CheckCircleIcon size={18} />
               </div>
-              <div>
+              <div className="hero-pillar-copy">
                 <strong>{ar ? 'قواعد واضحة وحوكمة' : 'Transparent Governance'}</strong>
                 <span>
                   {ar
@@ -581,6 +581,7 @@ export function FacebookAuthShell({
               <div className="form-group">
                 <input
                   className="input fb-input-lg"
+                  dir={loginId ? 'auto' : undefined}
                   required
                   autoComplete="username"
                   placeholder={ar ? 'البريد الإلكتروني، اسم المستخدم، أو رقم الهاتف (+967...)' : 'Email, username, or phone number (+967...)'}

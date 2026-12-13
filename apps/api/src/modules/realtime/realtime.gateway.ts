@@ -17,9 +17,12 @@ import {
   REALTIME_PROTOCOL_VERSION,
   RealtimeAckResponse,
   RealtimeCachePurgePayload,
+  RealtimeDmDeliveredCommand,
+  RealtimeDmDeliveredPayload,
   RealtimeDmTypingPayload,
   RealtimeEventEnvelope,
   RealtimeGroupMembershipUpdatedPayload,
+  RealtimeMessagingCachePurgePayload,
   RealtimePostRemovedPayload,
   RealtimePresenceChangedPayload,
   RealtimeReactionUpdatedPayload,
@@ -36,6 +39,7 @@ import { AppError, GlobalExceptionFilter, toStructuredErrorPayload } from '../..
 import { AuthContext } from '../../kernel/request-context';
 import { PostAudience, RebacService } from '../authorization/rebac.service';
 import { SessionAuthenticatorService } from '../authorization/session-authenticator.service';
+import { CallSignalKind, CallingService } from '../calling/calling.service';
 import { DomainEventBus } from './domain-event-bus.service';
 import { PresenceRegistryService } from './presence-registry.service';
 import {
@@ -61,8 +65,21 @@ type YamnaSocket = Socket<
 >;
 
 const TYPING_THROTTLE_MS = 400;
+const TYPING_STOP_THROTTLE_MS = 150;
+const MAX_TYPING_PEERS_PER_SOCKET = 200;
 const REACTION_COALESCE_WINDOW_MS = 300;
-const USER_ID_PATTERN = /^\d+$/;
+const USER_ID_PATTERN = /^\d{1,19}$/;
+const MAX_PG_BIGINT = BigInt('9223372036854775807');
+
+function isValidPgBigIntId(raw: string): boolean {
+  if (!USER_ID_PATTERN.test(raw)) return false;
+  try {
+    const val = BigInt(raw);
+    return val >= BigInt(1) && val <= MAX_PG_BIGINT;
+  } catch {
+    return false;
+  }
+}
 
 const POST_ROOM_REGEX = /^post:(\d+)$/;
 const REEL_ROOM_REGEX = /^reel:(\d+)$/;
@@ -91,13 +108,13 @@ const GROUP_ROOM_REGEX = /^group:(\d+)$/;
   namespace: REALTIME_NAMESPACE,
 })
 export class RealtimeGateway
-  implements OnGatewayInit, OnGatewayConnection, OnGatewayDisconnect, OnModuleDestroy
-{
+  implements OnGatewayInit, OnGatewayConnection, OnGatewayDisconnect, OnModuleDestroy {
   @WebSocketServer()
   private server!: Namespace;
 
   private readonly expiryTimers = new Map<string, NodeJS.Timeout>();
   private readonly typingThrottleBySocket = new Map<string, Map<string, number>>();
+  private readonly deliveredAckBySocket = new Map<string, Set<string>>();
 
   // Reaction coalesce buffers (300ms trailing window per room + target without losing final aggregate)
   private readonly reactionThrottleTimers = new Map<
@@ -125,7 +142,10 @@ export class RealtimeGateway
     @Optional()
     @Inject(RealtimeTelemetryService)
     private readonly telemetry?: RealtimeTelemetryService,
-  ) {}
+    @Optional()
+    @Inject(CallingService)
+    private readonly calling?: CallingService,
+  ) { }
 
   afterInit(server: Namespace): void {
     this.server = server;
@@ -221,6 +241,7 @@ export class RealtimeGateway
   handleDisconnect(client: YamnaSocket): void {
     this.clearExpiryTimer(client.id);
     this.typingThrottleBySocket.delete(client.id);
+    this.deliveredAckBySocket.delete(client.id);
 
     const auth = client.data.auth;
     this.telemetry?.recordSocketDisconnected(auth?.userId);
@@ -273,6 +294,13 @@ export class RealtimeGateway
 
   private async notifyPresenceChange(userId: string, status: PresenceStatus): Promise<void> {
     try {
+      // Phase 2E (CHAT-DEC-09): Persist `users.last_seen_at` ONLY on confirmed final-socket offline (NEVER on heartbeat!)
+      if (status === 'offline') {
+        await this.db
+          .query(`UPDATE users SET last_seen_at = NOW() WHERE id = $1::bigint`, [userId])
+          .catch(() => undefined);
+      }
+
       const eligibleFriends = await this.rebac.findEligiblePresenceRecipients(userId);
       if (eligibleFriends.length === 0) return;
 
@@ -335,6 +363,33 @@ export class RealtimeGateway
     };
   }
 
+  private buildMessagingCachePurgeEnvelope(
+    peerUserId: string,
+    conversationId: string | undefined,
+    reason: RealtimeMessagingCachePurgePayload['reason'],
+  ): RealtimeEventEnvelope<'messaging.cache_purge', RealtimeMessagingCachePurgePayload> {
+    return {
+      eventId: `evt_${crypto.randomUUID()}`,
+      type: REALTIME_EVENT_TYPES.MESSAGING_CACHE_PURGE,
+      version: REALTIME_PROTOCOL_VERSION,
+      occurredAt: new Date().toISOString(),
+      entityId: conversationId ?? peerUserId,
+      actorId: null,
+      payload: {
+        scope: 'messaging',
+        peerUserId,
+        ...(conversationId ? { conversationId } : {}),
+        reason,
+      },
+    };
+  }
+
+  private static directPairKey(userAId: string, userBId: string): string {
+    const a = BigInt(userAId);
+    const b = BigInt(userBId);
+    return a < b ? `${a.toString()}:${b.toString()}` : `${b.toString()}:${a.toString()}`;
+  }
+
   private clearExpiryTimer(socketId: string): void {
     const existing = this.expiryTimers.get(socketId);
     if (existing) {
@@ -361,6 +416,9 @@ export class RealtimeGateway
   private emitSessionRevokedAndDisconnect(client: YamnaSocket, reason: string): void {
     this.clearExpiryTimer(client.id);
     const auth = client.data.auth;
+    if (auth?.sessionId && this.calling) {
+      void this.calling.terminateCallsForRevokedSession(auth.sessionId).catch(() => undefined);
+    }
     const envelope: RealtimeEventEnvelope<'session.revoked', RealtimeSessionRevokedPayload> = {
       eventId: `evt_${crypto.randomUUID()}`,
       type: REALTIME_EVENT_TYPES.SESSION_REVOKED,
@@ -387,6 +445,18 @@ export class RealtimeGateway
       for (const room of target.rooms) {
         // 1. Personal & session rooms
         if (room.startsWith('user:') || room.startsWith('session:')) {
+          if (envelope.type === REALTIME_EVENT_TYPES.CALL_ANSWERED_ELSEWHERE && room.startsWith('user:')) {
+            const acceptedSid = (envelope.payload as { acceptedBySessionId?: string | null })?.acceptedBySessionId;
+            const sockets = await this.server.in(room).fetchSockets();
+            for (const remote of sockets) {
+              const sock = this.server.sockets.get(remote.id) as YamnaSocket | undefined;
+              if (!sock) continue;
+              if (acceptedSid && sock.data.auth?.sessionId === acceptedSid) continue;
+              sock.emit(REALTIME_ENVELOPE_EVENT, envelope);
+              deliveredCount += 1;
+            }
+            continue;
+          }
           const roomSize = this.server.adapter?.rooms?.get(room)?.size ?? 0;
           this.server.to(room).emit(REALTIME_ENVELOPE_EVENT, envelope);
           deliveredCount += roomSize;
@@ -853,7 +923,35 @@ export class RealtimeGateway
             .to(DomainEventBus.userRoom(cmd.userBId))
             .emit(REALTIME_ENVELOPE_EVENT, this.buildPresenceEnvelope(cmd.userAId, 'offline'));
 
-          // 2. Evict each user from the other's post/reel rooms & purge cache
+          // 2. Phase 2C: Emit `messaging.cache_purge` to EVERY active session of BOTH users
+          //    so open blocked conversations close and private message caches purge immediately!
+          let directConvId: string | undefined;
+          try {
+            const pairKey = RealtimeGateway.directPairKey(cmd.userAId, cmd.userBId);
+            const convRes = await this.db.query<{ id: string | number }>(
+              `SELECT id FROM conversations WHERE direct_pair_key = $1 AND conversation_type = 'direct'`,
+              [pairKey],
+            );
+            if (convRes.rows.length > 0) {
+              directConvId = String(convRes.rows[0].id);
+            }
+          } catch {
+            // Best-effort conversationId lookup; peerUserId alone is sufficient for cache purge
+          }
+          this.server
+            .to(DomainEventBus.userRoom(cmd.userAId))
+            .emit(
+              REALTIME_ENVELOPE_EVENT,
+              this.buildMessagingCachePurgeEnvelope(cmd.userBId, directConvId, 'BILATERAL_BLOCK'),
+            );
+          this.server
+            .to(DomainEventBus.userRoom(cmd.userBId))
+            .emit(
+              REALTIME_ENVELOPE_EVENT,
+              this.buildMessagingCachePurgeEnvelope(cmd.userAId, directConvId, 'BILATERAL_BLOCK'),
+            );
+
+          // 3. Evict each user from the other's post/reel rooms & purge content caches
           await this.evictPairFromCounterpartContentRooms(cmd.userAId, cmd.userBId, 'BLOCKED', false);
           return;
         }
@@ -1038,7 +1136,7 @@ export class RealtimeGateway
       typeof body?.recipientUserId === 'string' ? body.recipientUserId.trim() : '';
     const isTyping = Boolean(body?.isTyping);
 
-    if (!USER_ID_PATTERN.test(recipientUserId) || recipientUserId === auth.userId) {
+    if (!isValidPgBigIntId(recipientUserId) || recipientUserId === auth.userId) {
       return {
         ok: false,
         error: {
@@ -1049,51 +1147,247 @@ export class RealtimeGateway
       };
     }
 
-    if (isTyping) {
-      const now = Date.now();
-      let perPeer = this.typingThrottleBySocket.get(client.id);
-      if (!perPeer) {
-        perPeer = new Map<string, number>();
-        this.typingThrottleBySocket.set(client.id, perPeer);
-      }
-      const lastSent = perPeer.get(recipientUserId) ?? 0;
-      if (now - lastSent < TYPING_THROTTLE_MS) {
-        return { ok: true, data: { delivered: false } };
-      }
-      perPeer.set(recipientUserId, now);
+    const now = Date.now();
+    let perPeer = this.typingThrottleBySocket.get(client.id);
+    if (!perPeer) {
+      perPeer = new Map<string, number>();
+      this.typingThrottleBySocket.set(client.id, perPeer);
     }
-
-    const target = await this.rebac.findUserById(recipientUserId);
-    if (!target || !this.rebac.isVisibleStatus(target.accountStatus)) {
+    const throttleKey = isTyping ? `${recipientUserId}:1` : `${recipientUserId}:0`;
+    const minInterval = isTyping ? TYPING_THROTTLE_MS : TYPING_STOP_THROTTLE_MS;
+    const lastSent = perPeer.get(throttleKey) ?? 0;
+    if (now - lastSent < minInterval) {
       return { ok: true, data: { delivered: false } };
     }
-    if (await this.rebac.isBlockedEitherWay(auth.userId, target.id)) {
+    perPeer.set(throttleKey, now);
+    while (perPeer.size > MAX_TYPING_PEERS_PER_SOCKET) {
+      const oldest = perPeer.keys().next().value;
+      if (oldest === undefined) break;
+      perPeer.delete(oldest);
+    }
+
+    // Phase 2C Policy Gate #1: Restricted or non-active accounts MUST NOT emit typing signals
+    // (check live DB status too so mid-session admin restriction takes effect immediately!)
+    if (auth.accountStatus !== 'active') {
       return { ok: true, data: { delivered: false } };
     }
-    const privacy = await this.rebac.getPrivacySettings(target.id);
-    if (privacy.whoCanMessage === 'friends_only') {
-      const rel = await this.rebac.getRelationship(auth.userId, target.id);
-      if (!rel.isFriend) {
+    try {
+      const [senderLive, target] = await Promise.all([
+        this.rebac.findUserById(auth.userId),
+        this.rebac.findUserById(recipientUserId),
+      ]);
+      if (!senderLive || senderLive.accountStatus !== 'active') {
         return { ok: true, data: { delivered: false } };
       }
+
+      // Phase 2C Policy Gate #2: Target must be visible (excludes deleted_anonymized, suspended, deactivated)
+      if (!target || !this.rebac.isVisibleStatus(target.accountStatus)) {
+        return { ok: true, data: { delivered: false } };
+      }
+
+      // Phase 2C Policy Gate #3: Bilateral block check
+      if (await this.rebac.isBlockedEitherWay(auth.userId, target.id)) {
+        return { ok: true, data: { delivered: false } };
+      }
+
+      // Phase 2C Policy Gate #4: Asymmetric friends_only & message_requests / pending / declined enforcement
+      const [privacy, rel] = await Promise.all([
+        this.rebac.getPrivacySettings(target.id),
+        this.rebac.getRelationship(auth.userId, target.id),
+      ]);
+      if (privacy.whoCanMessage === 'friends_only' && !rel.isFriend) {
+        return { ok: true, data: { delivered: false } };
+      }
+
+      const pairKey = RealtimeGateway.directPairKey(auth.userId, target.id);
+      const convRes = await this.db.query<{
+        conversation_id: string | number;
+        user_id: string | number;
+        request_status: string;
+      }>(
+        `SELECT cp.conversation_id, cp.user_id, cp.request_status
+         FROM conversations c
+         JOIN conversation_participants cp ON cp.conversation_id = c.id
+         WHERE c.direct_pair_key = $1
+           AND c.conversation_type = 'direct'`,
+        [pairKey],
+      );
+
+      let conversationId: string | undefined;
+      if (convRes.rows.length > 0) {
+        conversationId = String(convRes.rows[0].conversation_id);
+        if (!rel.isFriend) {
+          // Strictly reject typing if EITHER side is still pending_request or declined!
+          const allAccepted =
+            convRes.rows.length >= 2 &&
+            convRes.rows.every((r) => r.request_status === 'accepted');
+          if (!allAccepted) {
+            return { ok: true, data: { delivered: false } };
+          }
+        }
+      } else if (!rel.isFriend && privacy.whoCanMessage !== 'everyone') {
+        // No existing accepted conversation and target requires message_requests -> reject typing!
+        return { ok: true, data: { delivered: false } };
+      }
+
+      const envelope: RealtimeEventEnvelope<'dm.typing', RealtimeDmTypingPayload> = {
+        eventId: `evt_${crypto.randomUUID()}`,
+        type: REALTIME_EVENT_TYPES.DM_TYPING,
+        version: REALTIME_PROTOCOL_VERSION,
+        occurredAt: new Date().toISOString(),
+        entityId: conversationId ?? `${auth.userId}:${target.id}`,
+        actorId: auth.userId,
+        payload: {
+          ...(conversationId ? { conversationId } : {}),
+          senderUserId: auth.userId,
+          recipientUserId: target.id,
+          isTyping,
+        },
+      };
+
+      this.server.to(DomainEventBus.userRoom(target.id)).emit(REALTIME_ENVELOPE_EVENT, envelope);
+      return { ok: true, data: { delivered: true } };
+    } catch (err) {
+      this.telemetry?.recordProcessingError('handlerException');
+      const structured = toStructuredErrorPayload(err);
+      return { ok: false, error: structured.error };
+    }
+  }
+
+  /**
+   * Phase 2C Recipient-Only Delivery Acknowledgement (`dm:delivered`).
+   *
+   * Anti-Spoofing Invariants:
+   *  - Strictly incoming messages only (`sender_user_id <> auth.userId`).
+   *  - Verifies direct conversation membership, no bilateral block, and visible sender.
+   *  - Rejects acknowledgements for unaccepted `pending_request` or `declined` conversations
+   *    (unless mutual friends) so recipients never leak delivery metadata before explicit acceptance.
+   *  - Deduplicated per socket (bounded FIFO set) to prevent replay spam.
+   */
+  @SubscribeMessage('dm:delivered')
+  async handleDmDelivered(
+    @ConnectedSocket() client: YamnaSocket,
+    @MessageBody() body: Partial<RealtimeDmDeliveredCommand> | undefined,
+  ): Promise<RealtimeAckResponse<{ delivered: boolean; deliveredAt?: string }>> {
+    const auth = client.data.auth;
+    if (!auth) {
+      client.disconnect(true);
+      return {
+        ok: false,
+        error: {
+          code: 'AUTH_UNAUTHORIZED',
+          message: 'Authentication required.',
+          messageAr: 'يلزم تسجيل الدخول.',
+        },
+      };
     }
 
-    const envelope: RealtimeEventEnvelope<'dm.typing', RealtimeDmTypingPayload> = {
-      eventId: `evt_${crypto.randomUUID()}`,
-      type: REALTIME_EVENT_TYPES.DM_TYPING,
-      version: REALTIME_PROTOCOL_VERSION,
-      occurredAt: new Date().toISOString(),
-      entityId: `${auth.userId}:${target.id}`,
-      actorId: auth.userId,
-      payload: {
-        senderUserId: auth.userId,
-        recipientUserId: target.id,
-        isTyping,
-      },
-    };
+    const conversationId =
+      typeof body?.conversationId === 'string' ? body.conversationId.trim() : '';
+    const messageId = typeof body?.messageId === 'string' ? body.messageId.trim() : '';
 
-    this.server.to(DomainEventBus.userRoom(target.id)).emit(REALTIME_ENVELOPE_EVENT, envelope);
-    return { ok: true, data: { delivered: true } };
+    if (!isValidPgBigIntId(conversationId) || !isValidPgBigIntId(messageId)) {
+      return {
+        ok: false,
+        error: {
+          code: 'VALIDATION_ERROR',
+          message: 'Valid conversationId and messageId are required.',
+          messageAr: 'معرّف المحادثة ومعرّف الرسالة مطلوبان.',
+        },
+      };
+    }
+
+    // Per-socket bounded dedupe to prevent duplicate delivery spam
+    let acked = this.deliveredAckBySocket.get(client.id);
+    if (!acked) {
+      acked = new Set<string>();
+      this.deliveredAckBySocket.set(client.id, acked);
+    }
+    const dedupeKey = `${conversationId}:${messageId}`;
+    if (acked.has(dedupeKey)) {
+      return { ok: true, data: { delivered: false } };
+    }
+
+    try {
+      // Verify message belongs to direct conversation AND was sent by the OTHER participant (anti-spoofing!)
+      const msgRes = await this.db.query<{
+        sender_user_id: string | number;
+        recipient_status: string;
+      }>(
+        `SELECT m.sender_user_id, viewer_cp.request_status AS recipient_status
+         FROM messages m
+         JOIN conversations c
+           ON c.id = m.conversation_id
+          AND c.conversation_type = 'direct'
+         JOIN conversation_participants viewer_cp
+           ON viewer_cp.conversation_id = m.conversation_id
+          AND viewer_cp.user_id = $3::bigint
+         WHERE m.id = $1::bigint
+           AND m.conversation_id = $2::bigint
+           AND m.sender_user_id <> $3::bigint`,
+        [messageId, conversationId, auth.userId],
+      );
+
+      if (msgRes.rows.length === 0) {
+        return {
+          ok: false,
+          error: {
+            code: 'CONVERSATION_NOT_FOUND',
+            message: 'Incoming message not found in an accessible conversation.',
+            messageAr: 'الرسالة الواردة غير موجودة في محادثة متاحة.',
+          },
+        };
+      }
+
+      const senderId = String(msgRes.rows[0].sender_user_id);
+      const recipientStatus = msgRes.rows[0].recipient_status;
+
+      const sender = await this.rebac.findUserById(senderId);
+      if (!sender || !this.rebac.isVisibleStatus(sender.accountStatus)) {
+        return { ok: true, data: { delivered: false } };
+      }
+
+      if (await this.rebac.isBlockedEitherWay(auth.userId, senderId)) {
+        return { ok: true, data: { delivered: false } };
+      }
+
+      if (recipientStatus !== 'accepted') {
+        const rel = await this.rebac.getRelationship(auth.userId, senderId);
+        if (!rel.isFriend) {
+          return { ok: true, data: { delivered: false } };
+        }
+      }
+
+      acked.add(dedupeKey);
+      while (acked.size > 500) {
+        const oldest = acked.values().next().value;
+        if (oldest === undefined) break;
+        acked.delete(oldest);
+      }
+
+      const deliveredAt = new Date().toISOString();
+      const envelope: RealtimeEventEnvelope<'dm.delivered', RealtimeDmDeliveredPayload> = {
+        eventId: `evt_${crypto.randomUUID()}`,
+        type: REALTIME_EVENT_TYPES.DM_DELIVERED,
+        version: REALTIME_PROTOCOL_VERSION,
+        occurredAt: deliveredAt,
+        entityId: messageId,
+        actorId: auth.userId,
+        payload: {
+          conversationId,
+          messageId,
+          recipientUserId: auth.userId,
+          deliveredAt,
+        },
+      };
+
+      this.server.to(DomainEventBus.userRoom(senderId)).emit(REALTIME_ENVELOPE_EVENT, envelope);
+      return { ok: true, data: { delivered: true, deliveredAt } };
+    } catch (err) {
+      this.telemetry?.recordProcessingError('handlerException');
+      const structured = toStructuredErrorPayload(err);
+      return { ok: false, error: structured.error };
+    }
   }
 
   /**
@@ -1527,6 +1821,135 @@ export class RealtimeGateway
     }
   }
 
+  // ===========================================================================
+  // Phase 2H: Canonical 1:1 Calling Socket.IO Signaling (CONF-04 Exact Names ONLY!)
+  // ===========================================================================
+
+  private validateUuidCallId(raw: unknown): string | null {
+    if (typeof raw !== 'string') return null;
+    const trimmed = raw.trim();
+    return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(trimmed)
+      ? trimmed
+      : null;
+  }
+
+  @SubscribeMessage('call:ringing')
+  async handleCallRinging(
+    @ConnectedSocket() client: YamnaSocket,
+    @MessageBody() body: { callId?: string },
+  ): Promise<RealtimeAckResponse<Record<string, unknown>>> {
+    const auth = client.data.auth;
+    if (!auth) return { ok: false, error: { code: 'AUTH_UNAUTHORIZED', message: 'Authentication required.', messageAr: 'يلزم تسجيل الدخول.' } };
+    const callId = this.validateUuidCallId(body?.callId);
+    if (!callId || !this.calling) return { ok: false, error: { code: 'VALIDATION_ERROR', message: 'Valid callId UUID is required.', messageAr: 'معرف المكالمة غير صالح.' } };
+    try {
+      const data = await this.calling.markRinging(auth, callId);
+      return { ok: true, data: data as unknown as Record<string, unknown> };
+    } catch (err) {
+      return { ok: false, error: toStructuredErrorPayload(err).error };
+    }
+  }
+
+  @SubscribeMessage('call:accept')
+  async handleCallAccept(
+    @ConnectedSocket() client: YamnaSocket,
+    @MessageBody() body: { callId?: string },
+  ): Promise<RealtimeAckResponse<Record<string, unknown>>> {
+    const auth = client.data.auth;
+    if (!auth) return { ok: false, error: { code: 'AUTH_UNAUTHORIZED', message: 'Authentication required.', messageAr: 'يلزم تسجيل الدخول.' } };
+    const callId = this.validateUuidCallId(body?.callId);
+    if (!callId || !this.calling) return { ok: false, error: { code: 'VALIDATION_ERROR', message: 'Valid callId UUID is required.', messageAr: 'معرف المكالمة غير صالح.' } };
+    try {
+      const data = await this.calling.acceptCall(auth, callId);
+      return { ok: true, data: data as unknown as Record<string, unknown> };
+    } catch (err) {
+      return { ok: false, error: toStructuredErrorPayload(err).error };
+    }
+  }
+
+  @SubscribeMessage('call:reject')
+  async handleCallReject(
+    @ConnectedSocket() client: YamnaSocket,
+    @MessageBody() body: { callId?: string },
+  ): Promise<RealtimeAckResponse<Record<string, unknown>>> {
+    const auth = client.data.auth;
+    if (!auth) return { ok: false, error: { code: 'AUTH_UNAUTHORIZED', message: 'Authentication required.', messageAr: 'يلزم تسجيل الدخول.' } };
+    const callId = this.validateUuidCallId(body?.callId);
+    if (!callId || !this.calling) return { ok: false, error: { code: 'VALIDATION_ERROR', message: 'Valid callId UUID is required.', messageAr: 'معرف المكالمة غير صالح.' } };
+    try {
+      const data = await this.calling.rejectCall(auth, callId);
+      return { ok: true, data: data as unknown as Record<string, unknown> };
+    } catch (err) {
+      return { ok: false, error: toStructuredErrorPayload(err).error };
+    }
+  }
+
+  @SubscribeMessage('call:end')
+  async handleCallEnd(
+    @ConnectedSocket() client: YamnaSocket,
+    @MessageBody() body: { callId?: string; reason?: string },
+  ): Promise<RealtimeAckResponse<Record<string, unknown>>> {
+    const auth = client.data.auth;
+    if (!auth) return { ok: false, error: { code: 'AUTH_UNAUTHORIZED', message: 'Authentication required.', messageAr: 'يلزم تسجيل الدخول.' } };
+    const callId = this.validateUuidCallId(body?.callId);
+    if (!callId || !this.calling) return { ok: false, error: { code: 'VALIDATION_ERROR', message: 'Valid callId UUID is required.', messageAr: 'معرف المكالمة غير صالح.' } };
+    try {
+      const reason = typeof body?.reason === 'string' ? body.reason.trim().slice(0, 40) : undefined;
+      const data = await this.calling.endCall(auth, callId, reason);
+      return { ok: true, data: data as unknown as Record<string, unknown> };
+    } catch (err) {
+      return { ok: false, error: toStructuredErrorPayload(err).error };
+    }
+  }
+
+  @SubscribeMessage('call:signal')
+  async handleCallSignal(
+    @ConnectedSocket() client: YamnaSocket,
+    @MessageBody() body: { callId?: string; kind?: string; payload?: unknown },
+  ): Promise<RealtimeAckResponse<Record<string, unknown>>> {
+    const auth = client.data.auth;
+    if (!auth) return { ok: false, error: { code: 'AUTH_UNAUTHORIZED', message: 'Authentication required.', messageAr: 'يلزم تسجيل الدخول.' } };
+    const callId = this.validateUuidCallId(body?.callId);
+    const kind = body?.kind;
+    if (
+      !callId ||
+      !this.calling ||
+      (kind !== 'sdp_offer' && kind !== 'sdp_answer' && kind !== 'ice_candidate' && kind !== 'ice_restart')
+    ) {
+      return {
+        ok: false,
+        error: {
+          code: 'VALIDATION_ERROR',
+          message: 'Valid callId and kind (sdp_offer|sdp_answer|ice_candidate|ice_restart) are required.',
+          messageAr: 'معرف المكالمة ونوع الإشارة مطلوبان.',
+        },
+      };
+    }
+    try {
+      const data = await this.calling.relaySignal(auth, callId, kind as CallSignalKind, body?.payload);
+      return { ok: true, data: data as unknown as Record<string, unknown> };
+    } catch (err) {
+      return { ok: false, error: toStructuredErrorPayload(err).error };
+    }
+  }
+
+  @SubscribeMessage('call:connected')
+  async handleCallConnected(
+    @ConnectedSocket() client: YamnaSocket,
+    @MessageBody() body: { callId?: string },
+  ): Promise<RealtimeAckResponse<Record<string, unknown>>> {
+    const auth = client.data.auth;
+    if (!auth) return { ok: false, error: { code: 'AUTH_UNAUTHORIZED', message: 'Authentication required.', messageAr: 'يلزم تسجيل الدخول.' } };
+    const callId = this.validateUuidCallId(body?.callId);
+    if (!callId || !this.calling) return { ok: false, error: { code: 'VALIDATION_ERROR', message: 'Valid callId UUID is required.', messageAr: 'معرف المكالمة غير صالح.' } };
+    try {
+      const data = await this.calling.markConnected(auth, callId);
+      return { ok: true, data: data as unknown as Record<string, unknown> };
+    } catch (err) {
+      return { ok: false, error: toStructuredErrorPayload(err).error };
+    }
+  }
+
   onModuleDestroy(): void {
     this.unsubMessages?.();
     this.unsubMessages = null;
@@ -1540,6 +1963,7 @@ export class RealtimeGateway
     }
     this.expiryTimers.clear();
     this.typingThrottleBySocket.clear();
+    this.deliveredAckBySocket.clear();
 
     for (const item of this.reactionThrottleTimers.values()) {
       clearTimeout(item.timer);

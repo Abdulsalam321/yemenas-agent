@@ -17,8 +17,16 @@ import {
 import { withMeta, YamnaRequest } from '../../kernel/request-context';
 import { parseIdParam, parseOptionalCursor, parseOptionalSinceId } from '../../kernel/validation';
 import { AuthGuard } from '../authorization/auth.guard';
-import { createCommentSchema, createPostSchema, editPostSchema, reactSchema } from './content.schemas';
+import {
+  createCommentSchema,
+  createPostSchema,
+  editCommentSchema,
+  editPostSchema,
+  reactSchema,
+  updateUserInterestsSchema,
+} from './content.schemas';
 import { ContentService } from './content.service';
+import type { FeedMode } from './feed.strategy';
 
 @Controller()
 @UseGuards(AuthGuard)
@@ -32,14 +40,46 @@ export class ContentController {
   }
 
   @Get('feed')
-  async getHomeFeed(@Req() req: YamnaRequest, @Query('cursor') cursorRaw?: string, @Query('limit') limitRaw?: string) {
+  async getHomeFeed(
+    @Req() req: YamnaRequest,
+    @Query('cursor') cursorRaw?: string,
+    @Query('limit') limitRaw?: string,
+    @Query('mode') modeRaw?: string,
+    @Query('topic') topicRaw?: string,
+  ) {
     const limit = limitRaw ? Number(limitRaw) : undefined;
+    const mode: FeedMode = modeRaw === 'interest' ? 'interest' : 'chronological';
+    const cursor =
+      mode === 'interest'
+        ? cursorRaw && /^off:\d{1,6}$/.test(cursorRaw.trim())
+          ? cursorRaw.trim()
+          : null
+        : parseOptionalCursor(cursorRaw);
+
     const page = await this.content.getHomeFeed(
       req.auth!,
-      parseOptionalCursor(cursorRaw),
+      cursor,
       limit && Number.isFinite(limit) ? limit : undefined,
+      { mode, topic: topicRaw?.trim() || null },
     );
-    return withMeta(page.items, { cursor: page.nextCursor, hasMore: page.hasMore, strategy: 'chronological' });
+    return withMeta(page.items, {
+      cursor: page.nextCursor,
+      hasMore: page.hasMore,
+      strategy: page.strategy,
+      ...(page.activeTopic ? { activeTopic: page.activeTopic } : {}),
+    });
+  }
+
+  @Get('feed/interests')
+  async getFeedInterests(@Req() req: YamnaRequest) {
+    return this.content.getUserInterests(req.auth!);
+  }
+
+  @Put('feed/interests')
+  @HttpCode(HttpStatus.OK)
+  async updateFeedInterests(@Req() req: YamnaRequest, @Body() body: unknown) {
+    const parsed = updateUserInterestsSchema.parse(body);
+    return this.content.updateUserInterests(req.auth!, parsed.topics);
   }
 
   @Get('profiles/:username/posts')
@@ -97,6 +137,12 @@ export class ContentController {
       parseIdParam(postId, 'postId'),
       parseOptionalSinceId(sinceIdRaw),
     );
+  }
+
+  @Patch('comments/:commentId')
+  async editComment(@Req() req: YamnaRequest, @Param('commentId') commentId: string, @Body() body: unknown) {
+    const parsed = editCommentSchema.parse(body);
+    return this.content.editComment(req.auth!, parseIdParam(commentId, 'commentId'), parsed);
   }
 
   @Delete('comments/:commentId')

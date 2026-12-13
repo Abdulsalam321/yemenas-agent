@@ -12,10 +12,16 @@ import {
   Req,
   UseGuards,
 } from '@nestjs/common';
-import { withMeta, YamnaRequest } from '../../kernel/request-context';
-import { parseIdParam, parseOptionalSinceId } from '../../kernel/validation';
+import { YamnaRequest } from '../../kernel/request-context';
+import { parseIdParam } from '../../kernel/validation';
 import { AuthGuard } from '../authorization/auth.guard';
-import { createEventSchema, createStorySchema, rsvpEventSchema, sendMessageSchema } from './social-hub.schemas';
+import {
+  createEventSchema,
+  createStorySchema,
+  reactStorySchema,
+  replyStorySchema,
+  rsvpEventSchema,
+} from './social-hub.schemas';
 import { SocialHubService } from './social-hub.service';
 
 @Controller()
@@ -35,10 +41,34 @@ export class SocialHubController {
     return this.hub.listActiveStories(req.auth!);
   }
 
+  @Get('stories/archive')
+  async listArchivedStories(@Req() req: YamnaRequest) {
+    return this.hub.listArchivedStories(req.auth!);
+  }
+
   @Post('stories/:storyId/view')
   @HttpCode(HttpStatus.OK)
   async viewStory(@Req() req: YamnaRequest, @Param('storyId') storyId: string) {
     return this.hub.markStoryViewed(req.auth!, parseIdParam(storyId, 'storyId'));
+  }
+
+  @Post('stories/:storyId/react')
+  @HttpCode(HttpStatus.OK)
+  async reactStory(@Req() req: YamnaRequest, @Param('storyId') storyId: string, @Body() body: unknown) {
+    const parsed = reactStorySchema.parse(body);
+    return this.hub.reactToStory(req.auth!, parseIdParam(storyId, 'storyId'), parsed.reactionType);
+  }
+
+  @Get('stories/:storyId/viewers')
+  async listStoryViewers(@Req() req: YamnaRequest, @Param('storyId') storyId: string) {
+    return this.hub.listStoryViewers(req.auth!, parseIdParam(storyId, 'storyId'));
+  }
+
+  @Post('stories/:storyId/reply')
+  @HttpCode(HttpStatus.OK)
+  async replyStory(@Req() req: YamnaRequest, @Param('storyId') storyId: string, @Body() body: unknown) {
+    const parsed = replyStorySchema.parse(body);
+    return this.hub.replyToStory(req.auth!, parseIdParam(storyId, 'storyId'), parsed.bodyText);
   }
 
   @Delete('stories/:storyId')
@@ -81,32 +111,5 @@ export class SocialHubController {
   async rsvpEvent(@Req() req: YamnaRequest, @Param('eventId') eventId: string, @Body() body: unknown) {
     const parsed = rsvpEventSchema.parse(body);
     return this.hub.rsvpEvent(req.auth!, parseIdParam(eventId, 'eventId'), parsed.status);
-  }
-
-  // --- Direct Messages ---
-
-  @Get('messages/conversations')
-  async listConversations(@Req() req: YamnaRequest) {
-    const res = await this.hub.listConversations(req.auth!);
-    return withMeta(res.conversations, { unreadCount: res.totalUnread });
-  }
-
-  @Get('messages/:peerUserId')
-  async getThread(
-    @Req() req: YamnaRequest,
-    @Param('peerUserId') peerUserId: string,
-    @Query('sinceId') sinceIdRaw?: string,
-  ) {
-    return this.hub.getThread(
-      req.auth!,
-      parseIdParam(peerUserId, 'peerUserId'),
-      parseOptionalSinceId(sinceIdRaw),
-    );
-  }
-
-  @Post('messages/:peerUserId')
-  async sendMessage(@Req() req: YamnaRequest, @Param('peerUserId') peerUserId: string, @Body() body: unknown) {
-    const parsed = sendMessageSchema.parse(body);
-    return this.hub.sendMessage(req.auth!, parseIdParam(peerUserId, 'peerUserId'), parsed.bodyText);
   }
 }

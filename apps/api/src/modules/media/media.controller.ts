@@ -1,11 +1,14 @@
 import {
+  Body,
   Controller,
+  Delete,
   Get,
   HttpCode,
   HttpStatus,
   Inject,
   Param,
   Post,
+  Put,
   Query,
   Req,
   Res,
@@ -15,11 +18,25 @@ import {
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { Response } from 'express';
+import { z } from 'zod';
 import { Errors } from '../../kernel/errors';
 import { AuthContext, YamnaRequest } from '../../kernel/request-context';
 import { parseIdParam } from '../../kernel/validation';
 import { AuthGuard } from '../authorization/auth.guard';
-import { MediaService } from './media.service';
+import { ChatMediaUploadService, MAX_UPLOAD_CHUNK_BYTES } from './chat-media-upload.service';
+import { sanitizeFilename } from './chat-media.binary';
+import { AuthorizedMediaStreamResource, MediaService } from './media.service';
+
+const initUploadSchema = z.object({
+  scope: z.enum(['chat', 'general']).optional().default('chat'),
+  mimeType: z.string().trim().min(3).max(128),
+  originalFilename: z.string().trim().min(1).max(255),
+  fileSizeBytes: z.coerce.number().int().positive().max(52_428_800),
+  chunkSizeBytes: z.coerce.number().int().min(65_536).max(MAX_UPLOAD_CHUNK_BYTES).optional(),
+  durationSeconds: z.coerce.number().int().positive().max(300).optional(),
+});
+
+const uuidSchema = z.string().uuid();
 
 interface UploadedFilePayload {
   buffer: Buffer;
@@ -91,7 +108,76 @@ export function parseByteRangeHeader(rangeHeader: string | undefined, totalLengt
 
 @Controller('media')
 export class MediaController {
-  constructor(@Inject(MediaService) private readonly media: MediaService) {}
+  constructor(
+    @Inject(MediaService) private readonly media: MediaService,
+    @Inject(ChatMediaUploadService) private readonly chatUploads: ChatMediaUploadService,
+  ) {}
+
+  // ===========================================================================
+  // Phase 2F: Resumable Disk-Backed Chunked Uploads (Static paths BEFORE :mediaId!)
+  // ===========================================================================
+
+  @Post('uploads/init')
+  @UseGuards(AuthGuard)
+  async initResumableUpload(@Req() req: YamnaRequest, @Body() body: unknown) {
+    const parsed = initUploadSchema.parse(body);
+    return this.chatUploads.initUpload(req.auth!, parsed);
+  }
+
+  @Put('uploads/:sessionId/chunk')
+  @UseGuards(AuthGuard)
+  async uploadChunk(
+    @Req() req: YamnaRequest,
+    @Param('sessionId') sessionIdRaw: string,
+  ) {
+    const sessionId = uuidSchema.parse(sessionIdRaw);
+    const chunkBuf = await this.readBoundedChunkFromRequest(req, MAX_UPLOAD_CHUNK_BYTES);
+    return this.chatUploads.uploadChunk(req.auth!, sessionId, req.header('content-range'), chunkBuf);
+  }
+
+  @Post('uploads/:sessionId/complete')
+  @UseGuards(AuthGuard)
+  async completeResumableUpload(
+    @Req() req: YamnaRequest,
+    @Param('sessionId') sessionIdRaw: string,
+  ) {
+    const sessionId = uuidSchema.parse(sessionIdRaw);
+    return this.chatUploads.completeUpload(req.auth!, sessionId);
+  }
+
+  @Delete('uploads/:sessionId')
+  @UseGuards(AuthGuard)
+  async abortResumableUpload(
+    @Req() req: YamnaRequest,
+    @Param('sessionId') sessionIdRaw: string,
+  ) {
+    const sessionId = uuidSchema.parse(sessionIdRaw);
+    return this.chatUploads.abortUpload(req.auth!, sessionId);
+  }
+
+  private async readBoundedChunkFromRequest(req: YamnaRequest, maxBytes: number): Promise<Buffer> {
+    if (Buffer.isBuffer(req.body)) {
+      if (req.body.length > maxBytes) {
+        throw Errors.validation([{ path: 'chunk', message: `Chunk exceeds ${maxBytes} bytes limit.` }]);
+      }
+      return req.body;
+    }
+    return new Promise<Buffer>((resolve, reject) => {
+      const chunks: Buffer[] = [];
+      let total = 0;
+      req.on('data', (d: Buffer | string) => {
+        const b = Buffer.isBuffer(d) ? d : Buffer.from(d);
+        total += b.length;
+        if (total > maxBytes) {
+          reject(Errors.validation([{ path: 'chunk', message: `Chunk exceeds ${maxBytes} bytes limit.` }]));
+          return;
+        }
+        chunks.push(b);
+      });
+      req.on('error', reject);
+      req.on('end', () => resolve(Buffer.concat(chunks, total)));
+    });
+  }
 
   @Post('upload')
   @UseGuards(AuthGuard)
@@ -142,6 +228,14 @@ export class MediaController {
     return this.streamAuthorizedMedia(auth, mediaId, req, res);
   }
 
+  @Get(':mediaId/thumbnail')
+  @UseGuards(AuthGuard)
+  async thumbnail(@Req() req: YamnaRequest, @Param('mediaId') mediaIdRaw: string, @Res() res: Response) {
+    const mediaId = parseIdParam(mediaIdRaw, 'mediaId');
+    const resource = await this.media.getAuthorizedThumbnailResource(req.auth!, mediaId);
+    return this.pipeAuthorizedResource(resource, req, res);
+  }
+
   @Get(':mediaId')
   @UseGuards(AuthGuard)
   async download(@Req() req: YamnaRequest, @Param('mediaId') mediaIdRaw: string, @Res() res: Response) {
@@ -156,7 +250,15 @@ export class MediaController {
     res: Response,
   ): Promise<void> {
     const resource = await this.media.getAuthorizedStreamResource(auth, mediaId);
-    const { mimeType, totalLength, openStream } = resource;
+    return this.pipeAuthorizedResource(resource, req, res);
+  }
+
+  private async pipeAuthorizedResource(
+    resource: AuthorizedMediaStreamResource,
+    req: YamnaRequest,
+    res: Response,
+  ): Promise<void> {
+    const { mimeType, totalLength, openStream, mediaType, originalFilename } = resource;
     const rangeHeader = req.headers.range;
     const parsed = parseByteRangeHeader(rangeHeader, totalLength);
 
@@ -168,6 +270,11 @@ export class MediaController {
     res.setHeader('Referrer-Policy', 'no-referrer');
     // Explicit CORP override so split-origin <video src> (e.g. :3000 -> :4000) streams cleanly under Helmet
     res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+    if (mediaType === 'document') {
+      const safeName = sanitizeFilename(originalFilename ?? `document_${resource.mediaId}`);
+      res.setHeader('Content-Disposition', `attachment; filename="${safeName}"`);
+      res.setHeader('Content-Security-Policy', 'sandbox');
+    }
 
     if (parsed.status === 'unsatisfiable') {
       res.status(416);
